@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Chess Lounge — 棋艺 lounge</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div class="app">
+    <!-- 顶部导航 -->
+    <nav class="nav">
+      <div class="nav-brand">
+        <span class="nav-icon">♟</span>
+        <span class="nav-title">Chess Lounge</span>
+      </div>
+      <div class="nav-links">
+        <a href="#" class="nav-link active" data-view="lobby">大厅</a>
+        <a href="#" class="nav-link" data-view="about">关于</a>
+      </div>
+    </nav>
+
+    <!-- 大厅视图 -->
+    <main class="view" id="lobby-view">
+      <section class="hero">
+        <h1 class="hero-title">棋艺 Lounge</h1>
+        <p class="hero-subtitle">经典棋类游戏集合 — 人机对战 · 本地双人对弈 · P2P 联机</p>
+      </section>
+
+      <section class="games-grid">
+        <!-- 国际象棋 -->
+        <article class="game-card" data-game="chess">
+          <div class="game-card-visual">
+            <div class="board-preview chess-preview">
+              <div class="preview-row">
+                <span>♜</span><span>♞</span><span>♝</span><span>♛</span>
+              </div>
+              <div class="preview-row">
+                <span>♟</span><span>♟</span><span>♟</span><span>♟</span>
+              </div>
+              <div class="preview-row empty"></div>
+              <div class="preview-row">
+                <span>♙</span><span>♙</span><span>♙</span><span>♙</span>
+              </div>
+            </div>
+          </div>
+          <div class="game-card-content">
+            <h3 class="game-card-title">国际象棋</h3>
+            <p class="game-card-desc">经典西洋棋，策略与智慧的较量</p>
+            <div class="game-card-modes">
+              <button class="mode-btn" data-mode="ai">人机</button>
+              <button class="mode-btn" data-mode="local">本地双人</button>
+              <button class="mode-btn" data-mode="online">联机</button>
+            </div>
+          </div>
+        </article>
+
+        <!-- 中国象棋 -->
+        <article class="game-card" data-game="xiangqi">
+          <div class="game-card-visual">
+            <div class="board-preview xiangqi-preview">
+              <div class="preview-row">
+                <span>車</span><span>馬</span><span>象</span><span>士</span>
+              </div>
+              <div class="preview-row">
+                <span>卒</span><span>卒</span><span>卒</span><span>卒</span>
+              </div>
+              <div class="preview-row empty">楚 河 汉 界</div>
+              <div class="preview-row">
+                <span>兵</span><span>兵</span><span>兵</span><span>兵</span>
+              </div>
+            </div>
+          </div>
+          <div class="game-card-content">
+            <h3 class="game-card-title">中国象棋</h3>
+            <p class="game-card-desc">千年传承，楚河汉界间的博弈</p>
+            <div class="game-card-modes">
+              <button class="mode-btn" data-mode="ai">人机</button>
+              <button class="mode-btn" data-mode="local">本地双人</button>
+              <button class="mode-btn" data-mode="online">联机</button>
+            </div>
+          </div>
+        </article>
+
+        <!-- 军棋 -->
+        <article class="game-card coming-soon" data-game="junqi">
+          <div class="game-card-visual">
+            <div class="board-preview junqi-preview">
+              <div class="preview-row">
+                <span>?</span><span>?</span><span>?</span><span>?</span>
+              </div>
+              <div class="preview-row">
+                <span>?</span><span>?</span><span>?</span><span>?</span>
+              </div>
+              <div class="preview-row empty"></div>
+              <div class="preview-row">
+                <span>?</span><span>?</span><span>?</span><span>?</span>
+              </div>
+            </div>
+          </div>
+          <div class="game-card-content">
+            <h3 class="game-card-title">军棋</h3>
+            <p class="game-card-desc">暗棋对决，排兵布阵见真章</p>
+            <div class="game-card-badge">即将推出</div>
+          </div>
+        </article>
+
+        <!-- 飞行棋 -->
+        <article class="game-card coming-soon" data-game="ludo">
+          <div class="game-card-visual">
+            <div class="board-preview ludo-preview">
+              <div class="ludo-colors">
+                <div class="ludo-dot red"></div>
+                <div class="ludo-dot blue"></div>
+                <div class="ludo-dot green"></div>
+                <div class="ludo-dot yellow"></div>
+              </div>
+            </div>
+          </div>
+          <div class="game-card-content">
+            <h3 class="game-card-title">飞行棋</h3>
+            <p class="game-card-desc">运气与策略并存的经典桌游</p>
+            <div class="game-card-badge">即将推出</div>
+          </div>
+        </article>
+      </section>
+    </main>
+
+    <!-- 联机模态框 -->
+    <div class="modal" id="online-modal">
+      <div class="modal-backdrop"></div>
+      <div class="modal-content">
+        <button class="modal-close">&times;</button>
+        <h3 class="modal-title">P2P 联机对战</h3>
+        <div class="modal-body">
+          <div class="online-step" id="step-create">
+            <p class="online-desc">选择联机方式</p>
+            <div style="display:flex;gap:12px;justify-content:center;margin-top:8px;">
+              <button class="btn-primary" id="btn-create-room">创建房间</button>
+              <button class="btn-primary" id="btn-show-join" style="background:transparent;border:1px solid var(--accent);color:var(--accent);">加入房间</button>
+            </div>
+          </div>
+          <div class="online-step hidden" id="step-wait">
+            <p class="online-desc">你的连接码：</p>
+            <div class="code-box">
+              <code id="my-peer-id">---</code>
+              <button class="btn-copy" id="btn-copy-id">复制</button>
+            </div>
+            <p class="online-hint">等待对方连接...</p>
+          </div>
+          <div class="online-step hidden" id="step-join">
+            <p class="online-desc">输入朋友的连接码加入房间</p>
+            <input type="text" class="code-input" id="peer-id-input" placeholder="粘贴连接码">
+            <button class="btn-primary" id="btn-join-room">加入</button>
+          </div>
+          <div class="online-step hidden" id="step-connected">
+            <p class="online-desc success">✓ 连接成功！</p>
+            <p class="online-hint">正在进入游戏...</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 难度选择模态框 -->
+    <div class="modal" id="difficulty-modal">
+      <div class="modal-backdrop"></div>
+      <div class="modal-content">
+        <button class="modal-close" id="difficulty-close">&times;</button>
+        <h3 class="modal-title">选择AI难度</h3>
+        <div class="modal-body">
+          <div class="difficulty-options">
+            <button class="difficulty-btn easy" data-diff="easy">
+              <span class="diff-icon">🌱</span>
+              <span class="diff-name">简单</span>
+              <span class="diff-desc">适合新手练习</span>
+            </button>
+            <button class="difficulty-btn medium" data-diff="medium">
+              <span class="diff-icon">⚡</span>
+              <span class="diff-name">中等</span>
+              <span class="diff-desc">有一定挑战性</span>
+            </button>
+            <button class="difficulty-btn hard" data-diff="hard">
+              <span class="diff-icon">🔥</span>
+              <span class="diff-name">困难</span>
+              <span class="diff-desc">高手过招</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 页脚 -->
+    <footer class="footer">
+      <p>Chess Lounge — 经典棋类游戏集合</p>
+    </footer>
+  </div>
+
+  <script src="https://unpkg.com/peerjs@1.4.7/dist/peerjs.min.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>

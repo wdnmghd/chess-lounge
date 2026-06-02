@@ -1,0 +1,872 @@
+/* ===== Chinese Chess (Xiangqi) Engine ===== */
+
+const PIECES = {
+  r: { K: '帅', A: '仕', B: '相', R: '俥', N: '傌', C: '炮', P: '兵' },
+  b: { K: '将', A: '士', B: '象', R: '車', N: '馬', C: '砲', P: '卒' }
+};
+
+const PIECE_VALUES = { K: 100000, R: 900, C: 450, N: 400, B: 200, A: 200, P: 100 };
+
+/* ===== Board Setup ===== */
+// 0-9 rows, 0-8 cols. Red at bottom (rows 5-9), Black at top (rows 0-4)
+const INITIAL_BOARD = [
+  ['bR','bN','bB','bA','bK','bA','bB','bN','bR'],
+  [''  ,''  ,''  ,''  ,''  ,''  ,''  ,''  ,''  ],
+  [''  ,'bC' ,''  ,''  ,''  ,''  ,''  ,'bC' ,''  ],
+  ['bP',''  ,'bP',''  ,'bP',''  ,'bP',''  ,'bP'],
+  [''  ,''  ,''  ,''  ,''  ,''  ,''  ,''  ,''  ],
+  [''  ,''  ,''  ,''  ,''  ,''  ,''  ,''  ,''  ],
+  ['rP',''  ,'rP',''  ,'rP',''  ,'rP',''  ,'rP'],
+  [''  ,'rC' ,''  ,''  ,''  ,''  ,''  ,'rC' ,''  ],
+  [''  ,''  ,''  ,''  ,''  ,''  ,''  ,''  ,''  ],
+  ['rR','rN','rB','rA','rK','rA','rB','rN','rR']
+];
+
+/* ===== Game State ===== */
+let board = [];
+let currentTurn = 'r'; // 'r' = red, 'b' = black
+let selectedPos = null;
+let validMoves = [];
+let moveHistory = [];
+let flipped = false;
+let gameMode = 'local';
+let playerColor = 'r';
+let aiDepth = 2;
+let isAiThinking = false;
+let gameOver = false;
+let peer = null;
+let conn = null;
+let isHost = false;
+
+/* ===== Parse URL ===== */
+const params = new URLSearchParams(location.search);
+gameMode = params.get('mode') || 'local';
+
+if (gameMode === 'online') {
+  isHost = params.get('host') !== 'false';
+  playerColor = isHost ? 'r' : 'b';
+  initOnline();
+} else if (gameMode === 'ai') {
+  playerColor = 'r';
+  const diff = params.get('difficulty') || 'medium';
+  if (diff === 'easy') aiDepth = 1;
+  else if (diff === 'hard') aiDepth = 2; // xiangqi depth 3 would be too slow
+  else aiDepth = 2; // medium
+}
+
+/* ===== Init Board ===== */
+function initBoard() {
+  board = INITIAL_BOARD.map(row => [...row]);
+  currentTurn = 'r';
+  selectedPos = null;
+  validMoves = [];
+  moveHistory = [];
+  gameOver = false;
+}
+
+initBoard();
+
+/* ===== Rule Engine: Generate Moves ===== */
+function getPieceColor(piece) {
+  return piece ? piece[0] : null;
+}
+
+function getPieceType(piece) {
+  return piece ? piece[1] : null;
+}
+
+function inBoard(r, c) {
+  return r >= 0 && r <= 9 && c >= 0 && c <= 8;
+}
+
+function inRedPalace(r, c) {
+  return r >= 7 && r <= 9 && c >= 3 && c <= 5;
+}
+
+function inBlackPalace(r, c) {
+  return r >= 0 && r <= 2 && c >= 3 && c <= 5;
+}
+
+function inPalace(r, c, color) {
+  return color === 'r' ? inRedPalace(r, c) : inBlackPalace(r, c);
+}
+
+function generateMoves(r, c) {
+  const piece = board[r][c];
+  if (!piece) return [];
+  const color = getPieceColor(piece);
+  const type = getPieceType(piece);
+  const moves = [];
+
+  const add = (nr, nc) => {
+    if (!inBoard(nr, nc)) return;
+    const target = board[nr][nc];
+    if (!target || getPieceColor(target) !== color) {
+      moves.push({ fromR: r, fromC: c, toR: nr, toC: nc });
+    }
+  };
+
+  if (type === 'K') {
+    const dirs = [[-1,0],[1,0],[0,-1],[0,1]];
+    dirs.forEach(([dr,dc]) => add(r+dr, c+dc));
+    // Filter to palace
+    for (let i = moves.length - 1; i >= 0; i--) {
+      if (!inPalace(moves[i].toR, moves[i].toC, color)) moves.splice(i, 1);
+    }
+  }
+  else if (type === 'A') {
+    const dirs = [[-1,-1],[-1,1],[1,-1],[1,1]];
+    dirs.forEach(([dr,dc]) => add(r+dr, c+dc));
+    for (let i = moves.length - 1; i >= 0; i--) {
+      if (!inPalace(moves[i].toR, moves[i].toC, color)) moves.splice(i, 1);
+    }
+  }
+  else if (type === 'B') {
+    const dirs = [[-2,-2],[-2,2],[2,-2],[2,2]];
+    dirs.forEach(([dr,dc]) => {
+      const er = r + dr, ec = c + dc;
+      const er2 = r + dr/2, ec2 = c + dc/2;
+      if (inBoard(er, ec) && inBoard(er2, ec2) && !board[er2][ec2]) {
+        // Cannot cross river
+        if (color === 'r' && er < 5) return;
+        if (color === 'b' && er > 4) return;
+        add(er, ec);
+      }
+    });
+  }
+  else if (type === 'N') {
+    const dirs = [
+      [-2,-1,[-1,0]], [-2,1,[-1,0]], [2,-1,[1,0]], [2,1,[1,0]],
+      [-1,-2,[0,-1]], [-1,2,[0,1]], [1,-2,[0,-1]], [1,2,[0,1]]
+    ];
+    dirs.forEach(([dr,dc,[br,bc]]) => {
+      if (inBoard(r+br, c+bc) && !board[r+br][c+bc]) add(r+dr, c+dc);
+    });
+  }
+  else if (type === 'R') {
+    const dirs = [[-1,0],[1,0],[0,-1],[0,1]];
+    dirs.forEach(([dr,dc]) => {
+      for (let step = 1; step <= 9; step++) {
+        const nr = r + dr*step, nc = c + dc*step;
+        if (!inBoard(nr, nc)) break;
+        if (!board[nr][nc]) { moves.push({fromR:r,fromC:c,toR:nr,toC:nc}); }
+        else {
+          if (getPieceColor(board[nr][nc]) !== color) {
+            moves.push({fromR:r,fromC:c,toR:nr,toC:nc});
+          }
+          break;
+        }
+      }
+    });
+  }
+  else if (type === 'C') {
+    const dirs = [[-1,0],[1,0],[0,-1],[0,1]];
+    dirs.forEach(([dr,dc]) => {
+      let jumped = false;
+      for (let step = 1; step <= 9; step++) {
+        const nr = r + dr*step, nc = c + dc*step;
+        if (!inBoard(nr, nc)) break;
+        if (!board[nr][nc]) {
+          if (!jumped) moves.push({fromR:r,fromC:c,toR:nr,toC:nc});
+        } else {
+          if (!jumped) jumped = true;
+          else {
+            if (getPieceColor(board[nr][nc]) !== color) {
+              moves.push({fromR:r,fromC:c,toR:nr,toC:nc});
+            }
+            break;
+          }
+        }
+      }
+    });
+  }
+  else if (type === 'P') {
+    const forward = color === 'r' ? -1 : 1;
+    add(r + forward, c);
+    // Crossed river
+    if ((color === 'r' && r <= 4) || (color === 'b' && r >= 5)) {
+      add(r, c - 1);
+      add(r, c + 1);
+    }
+  }
+
+  return moves;
+}
+
+function getAllMoves(color) {
+  const moves = [];
+  for (let r = 0; r <= 9; r++) {
+    for (let c = 0; c <= 8; c++) {
+      if (board[r][c] && getPieceColor(board[r][c]) === color) {
+        moves.push(...generateMoves(r, c));
+      }
+    }
+  }
+  return moves;
+}
+
+function makeMove(m) {
+  const piece = board[m.fromR][m.fromC];
+  const captured = board[m.toR][m.toC];
+  board[m.toR][m.toC] = piece;
+  board[m.fromR][m.fromC] = '';
+  return { piece, captured, fromR: m.fromR, fromC: m.fromC, toR: m.toR, toC: m.toC };
+}
+
+function undoMove(backup) {
+  board[backup.fromR][backup.fromC] = backup.piece;
+  board[backup.toR][backup.toC] = backup.captured;
+}
+
+function isCheck(color) {
+  // Find king
+  let kr = -1, kc = -1;
+  for (let r = 0; r <= 9; r++) {
+    for (let c = 0; c <= 8; c++) {
+      if (board[r][c] === color + 'K') { kr = r; kc = c; break; }
+    }
+    if (kr !== -1) break;
+  }
+  const enemy = color === 'r' ? 'b' : 'r';
+  const moves = getAllMoves(enemy);
+  return moves.some(m => m.toR === kr && m.toC === kc);
+}
+
+function isCheckmate(color) {
+  if (!isCheck(color)) return false;
+  const moves = getAllMoves(color);
+  for (const m of moves) {
+    const backup = makeMove(m);
+    const stillCheck = isCheck(color);
+    undoMove(backup);
+    if (!stillCheck) return false;
+  }
+  return true;
+}
+
+function isStalemate(color) {
+  if (isCheck(color)) return false;
+  const moves = getAllMoves(color);
+  for (const m of moves) {
+    const backup = makeMove(m);
+    const stillCheck = isCheck(color);
+    undoMove(backup);
+    if (!stillCheck) return false;
+  }
+  return true;
+}
+
+/* ===== Board Rendering ===== */
+function renderBoard() {
+  const boardEl = document.getElementById('xiangqiBoard');
+  boardEl.innerHTML = '';
+
+  // Draw board lines on canvas
+  drawBoardLines();
+
+  for (let r = 0; r <= 9; r++) {
+    for (let c = 0; c <= 8; c++) {
+      const displayR = flipped ? 9 - r : r;
+      const displayC = flipped ? 8 - c : c;
+      const piece = board[displayR][displayC];
+      const color = getPieceColor(piece);
+      const type = getPieceType(piece);
+
+      const sq = document.createElement('div');
+      sq.className = 'xiangqi-square';
+      sq.dataset.r = displayR;
+      sq.dataset.c = displayC;
+
+      if (piece) {
+        const pieceEl = document.createElement('span');
+        pieceEl.className = 'xiangqi-piece piece-' + (color === 'r' ? 'red' : 'black');
+        pieceEl.textContent = PIECES[color][type];
+        sq.appendChild(pieceEl);
+      }
+
+      // Highlight selected
+      if (selectedPos && selectedPos.r === displayR && selectedPos.c === displayC) {
+        sq.classList.add('selected');
+      }
+
+      // Highlight last move
+      if (moveHistory.length > 0) {
+        const last = moveHistory[moveHistory.length - 1];
+        if ((last.fromR === displayR && last.fromC === displayC) ||
+            (last.toR === displayR && last.toC === displayC)) {
+          sq.classList.add('last-move');
+        }
+      }
+
+      // Highlight valid moves
+      if (validMoves.some(m => m.toR === displayR && m.toC === displayC)) {
+        sq.classList.add('valid-move');
+      }
+
+      sq.addEventListener('click', () => onSquareClick(displayR, displayC));
+      boardEl.appendChild(sq);
+    }
+  }
+}
+
+function drawBoardLines() {
+  const boardEl = document.getElementById('xiangqiBoard');
+  let canvas = boardEl.querySelector('canvas.board-lines');
+  if (!canvas) {
+    canvas = document.createElement('canvas');
+    canvas.classList.add('board-lines');
+    boardEl.appendChild(canvas);
+  }
+
+  const rect = boardEl.getBoundingClientRect();
+  const cellW = rect.width / 9;
+  const cellH = rect.height / 10;
+  canvas.width = rect.width;
+  canvas.height = rect.height;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Outer border (thick double-line effect)
+  ctx.strokeStyle = '#4a3510';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(1.5, 1.5, rect.width - 3, rect.height - 3);
+
+  // Inner border
+  ctx.strokeStyle = '#4a3510';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(4, 4, rect.width - 8, rect.height - 8);
+
+  // Inner lines
+  ctx.strokeStyle = '#5a3d0a';
+  ctx.lineWidth = 1.2;
+
+  // Horizontal lines
+  for (let i = 1; i <= 9; i++) {
+    if (i === 5) {
+      // Chu River / Han Boundary: short segments on both sides
+      ctx.beginPath();
+      ctx.moveTo(0, i * cellH);
+      ctx.lineTo(3 * cellW, i * cellH);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(6 * cellW, i * cellH);
+      ctx.lineTo(rect.width, i * cellH);
+      ctx.stroke();
+      continue;
+    }
+    ctx.beginPath();
+    ctx.moveTo(0, i * cellH);
+    ctx.lineTo(rect.width, i * cellH);
+    ctx.stroke();
+  }
+
+  // Vertical lines (not crossing river row for inner lines? No, vertical lines always cross)
+  for (let i = 1; i <= 8; i++) {
+    ctx.beginPath();
+    ctx.moveTo(i * cellW, 0);
+    ctx.lineTo(i * cellW, rect.height);
+    ctx.stroke();
+  }
+
+  // Nine Palace diagonal lines - Black
+  ctx.beginPath();
+  ctx.moveTo(3 * cellW, 0);
+  ctx.lineTo(5 * cellW, 2 * cellH);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(5 * cellW, 0);
+  ctx.lineTo(3 * cellW, 2 * cellH);
+  ctx.stroke();
+
+  // Nine Palace diagonal lines - Red
+  ctx.beginPath();
+  ctx.moveTo(3 * cellW, 7 * cellH);
+  ctx.lineTo(5 * cellW, 9 * cellH);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(5 * cellW, 7 * cellH);
+  ctx.lineTo(3 * cellW, 9 * cellH);
+  ctx.stroke();
+
+  // Cross marks at soldier/cannon positions
+  const crossSize = Math.min(cellW, cellH) * 0.18;
+  const crossPositions = [
+    [2,1],[2,7],[3,0],[3,2],[3,4],[3,6],[3,8],
+    [6,0],[6,2],[6,4],[6,6],[6,8],[7,1],[7,7]
+  ];
+  ctx.strokeStyle = '#5a3d0a';
+  ctx.lineWidth = 0.8;
+  crossPositions.forEach(([cr, cc]) => {
+    const cx = cc * cellW;
+    const cy = cr * cellH;
+    const drawLeft = cc > 0;
+    const drawRight = cc < 8;
+    const drawTop = cr > 0;
+    const drawBottom = cr < 9;
+
+    if (drawLeft) {
+      ctx.beginPath(); ctx.moveTo(cx - crossSize, cy - crossSize/2); ctx.lineTo(cx, cy - crossSize/2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx - crossSize, cy + crossSize/2); ctx.lineTo(cx, cy + crossSize/2); ctx.stroke();
+    }
+    if (drawRight) {
+      ctx.beginPath(); ctx.moveTo(cx, cy - crossSize/2); ctx.lineTo(cx + crossSize, cy - crossSize/2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx, cy + crossSize/2); ctx.lineTo(cx + crossSize, cy + crossSize/2); ctx.stroke();
+    }
+    if (drawTop) {
+      ctx.beginPath(); ctx.moveTo(cx - crossSize/2, cy - crossSize); ctx.lineTo(cx - crossSize/2, cy); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx + crossSize/2, cy - crossSize); ctx.lineTo(cx + crossSize/2, cy); ctx.stroke();
+    }
+    if (drawBottom) {
+      ctx.beginPath(); ctx.moveTo(cx - crossSize/2, cy); ctx.lineTo(cx - crossSize/2, cy + crossSize); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx + crossSize/2, cy); ctx.lineTo(cx + crossSize/2, cy + crossSize); ctx.stroke();
+    }
+  });
+
+  // Text: Chu He / Han Jie
+  ctx.fillStyle = '#5a3d0a';
+  ctx.font = 'bold ' + Math.round(cellH * 0.35) + 'px serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('楚 河', rect.width / 2 - cellW * 0.8, 4.5 * cellH);
+  ctx.fillText('汉 界', rect.width / 2 + cellW * 0.8, 5.5 * cellH);
+}
+
+function onSquareClick(r, c) {
+  if (gameOver) return;
+  if (gameMode === 'ai' && currentTurn !== playerColor) return;
+  if (gameMode === 'online' && currentTurn !== playerColor) return;
+
+  // If valid move destination clicked
+  const vm = validMoves.find(m => m.toR === r && m.toC === c);
+  if (selectedPos && vm) {
+    executeMove(vm);
+    selectedPos = null;
+    validMoves = [];
+    renderBoard();
+    return;
+  }
+
+  // Select piece
+  const piece = board[r][c];
+  if (piece && getPieceColor(piece) === currentTurn) {
+    selectedPos = { r, c };
+    const allMoves = generateMoves(r, c);
+    // Filter out moves that leave king in check
+    validMoves = [];
+    for (const m of allMoves) {
+      const backup = makeMove(m);
+      const stillCheck = isCheck(currentTurn);
+      const facing = isKingsFacing();
+      undoMove(backup);
+      if (!stillCheck && !facing) validMoves.push(m);
+    }
+    renderBoard();
+  } else {
+    selectedPos = null;
+    validMoves = [];
+    renderBoard();
+  }
+}
+
+function executeMove(m) {
+  const piece = board[m.fromR][m.fromC];
+  const captured = board[m.toR][m.toC];
+  const san = `${PIECES[getPieceColor(piece)][getPieceType(piece)]}${String.fromCharCode(97+m.fromC)}${10-m.fromR}-${String.fromCharCode(97+m.toC)}${10-m.toR}`;
+
+  board[m.toR][m.toC] = piece;
+  board[m.fromR][m.fromC] = '';
+
+  moveHistory.push({ ...m, piece, captured, san });
+  currentTurn = currentTurn === 'r' ? 'b' : 'r';
+
+  updateUI();
+  renderBoard();
+
+  if (gameMode === 'online' && conn && conn.open) {
+    conn.send({ type: 'move', m });
+  }
+
+  checkGameEnd();
+
+  if (gameMode === 'ai' && !gameOver && currentTurn !== playerColor) {
+    setTimeout(aiMove, 300);
+  }
+}
+
+/* ===== AI ===== */
+function aiMove() {
+  if (gameOver) return;
+  isAiThinking = true;
+  document.getElementById('aiThinking').classList.add('show');
+
+  setTimeout(() => {
+    const moves = getAllMoves(currentTurn);
+    // Filter legal moves
+    const legalMoves = [];
+    for (const m of moves) {
+      const backup = makeMove(m);
+      const stillCheck = isCheck(currentTurn);
+      undoMove(backup);
+      if (!stillCheck) legalMoves.push(m);
+    }
+
+    if (legalMoves.length === 0) {
+      isAiThinking = false;
+      document.getElementById('aiThinking').classList.remove('show');
+      return;
+    }
+
+    let bestMove = legalMoves[0];
+    let bestScore = -Infinity;
+
+    for (const m of legalMoves) {
+      const backup = makeMove(m);
+      const score = minimax(aiDepth - 1, -Infinity, Infinity, false);
+      undoMove(backup);
+      if (score > bestScore) {
+        bestScore = score;
+        bestMove = m;
+      }
+    }
+
+    executeMove(bestMove);
+    isAiThinking = false;
+    document.getElementById('aiThinking').classList.remove('show');
+  }, 100);
+}
+
+function minimax(depth, alpha, beta, isMaximizing) {
+  if (depth === 0) return evaluate();
+
+  const color = isMaximizing ? (playerColor === 'r' ? 'b' : 'r') : playerColor;
+  const moves = getAllMoves(color);
+  const legalMoves = [];
+  for (const m of moves) {
+    const backup = makeMove(m);
+    const stillCheck = isCheck(color);
+    undoMove(backup);
+    if (!stillCheck) legalMoves.push(m);
+  }
+
+  if (legalMoves.length === 0) {
+    if (isCheck(color)) return isMaximizing ? -1000000 : 1000000;
+    return 0;
+  }
+
+  if (isMaximizing) {
+    let maxEval = -Infinity;
+    for (const m of legalMoves) {
+      const backup = makeMove(m);
+      const eval_ = minimax(depth - 1, alpha, beta, false);
+      undoMove(backup);
+      maxEval = Math.max(maxEval, eval_);
+      alpha = Math.max(alpha, eval_);
+      if (beta <= alpha) break;
+    }
+    return maxEval;
+  } else {
+    let minEval = Infinity;
+    for (const m of legalMoves) {
+      const backup = makeMove(m);
+      const eval_ = minimax(depth - 1, alpha, beta, true);
+      undoMove(backup);
+      minEval = Math.min(minEval, eval_);
+      beta = Math.min(beta, eval_);
+      if (beta <= alpha) break;
+    }
+    return minEval;
+  }
+}
+
+function evaluate() {
+  let score = 0;
+  for (let r = 0; r <= 9; r++) {
+    for (let c = 0; c <= 8; c++) {
+      const piece = board[r][c];
+      if (!piece) continue;
+      const color = getPieceColor(piece);
+      const type = getPieceType(piece);
+      const val = PIECE_VALUES[type];
+
+      // Position bonus
+      let posBonus = 0;
+      if (type === 'P') {
+        // Pawns more valuable as they advance
+        const progress = color === 'r' ? (9 - r) : r;
+        posBonus = progress * 10;
+        if ((color === 'r' && r <= 4) || (color === 'b' && r >= 5)) {
+          posBonus += 30; // Crossed river
+        }
+      } else if (type === 'N') {
+        posBonus = (4.5 - Math.abs(r - 4.5)) * 5 + (4 - Math.abs(c - 4)) * 5;
+      } else if (type === 'C') {
+        posBonus = (4 - Math.abs(c - 4)) * 3;
+      }
+
+      const total = val + posBonus;
+      if (color === 'r') score += total;
+      else score -= total;
+    }
+  }
+
+  // Mobility
+  const redMoves = getAllMoves('r').length;
+  const blackMoves = getAllMoves('b').length;
+  score += (redMoves - blackMoves) * 2;
+
+  return playerColor === 'r' ? score : -score;
+}
+
+/* ===== UI Updates ===== */
+function isKingsFacing() {
+  let r1 = -1, c1 = -1, r2 = -1, c2 = -1;
+  for (let r = 0; r <= 9; r++) {
+    for (let c = 0; c <= 8; c++) {
+      if (board[r][c] === 'rK') { r1 = r; c1 = c; }
+      if (board[r][c] === 'bK') { r2 = r; c2 = c; }
+    }
+  }
+  if (r1 === -1 || r2 === -1) return false;
+  if (c1 !== c2) return false;
+  for (let r = Math.min(r1, r2) + 1; r < Math.max(r1, r2); r++) {
+    if (board[r][c1]) return false;
+  }
+  return true;
+}
+
+function updateUI() {
+  const isRed = currentTurn === 'r';
+  document.getElementById('turnDot').className = 'turn-indicator ' + (isRed ? 'turn-white' : 'turn-black');
+
+  let statusText = '';
+  if (gameOver) {
+    // handled in checkGameEnd
+  } else if (isCheck(currentTurn)) {
+    statusText = (isRed ? '红方' : '黑方') + '被将军！';
+  } else {
+    statusText = (isRed ? '红方' : '黑方') + '走棋';
+  }
+  const diffLabel = gameMode === 'ai' ? ' [' + {1:'简单',2:'中等'}[aiDepth] + ']' : '';
+  document.getElementById('statusText').textContent = statusText + diffLabel;
+
+  // Move list
+  const moveList = document.getElementById('moveList');
+  moveList.innerHTML = '';
+  for (let i = 0; i < moveHistory.length; i += 2) {
+    const row = document.createElement('div');
+    row.className = 'move-row';
+    row.innerHTML = `
+      <span class="move-num">${Math.floor(i/2)+1}.</span>
+      <span class="move-white">${moveHistory[i]?.san || ''}</span>
+      <span class="move-black">${moveHistory[i+1]?.san || ''}</span>
+    `;
+    moveList.appendChild(row);
+  }
+  moveList.scrollTop = moveList.scrollHeight;
+}
+
+function checkGameEnd() {
+  if (gameOver) return;
+
+  if (isCheckmate(currentTurn)) {
+    gameOver = true;
+    const winner = currentTurn === 'r' ? '黑方' : '红方';
+    showGameOver(`${winner}获胜！`, '将杀');
+    return;
+  }
+
+  if (isStalemate(currentTurn)) {
+    gameOver = true;
+    showGameOver('和棋', '困毙');
+    return;
+  }
+
+  // Check for insufficient material (simplified)
+  let redCount = 0, blackCount = 0;
+  for (let r = 0; r <= 9; r++) {
+    for (let c = 0; c <= 8; c++) {
+      if (board[r][c]) {
+        if (getPieceColor(board[r][c]) === 'r') redCount++;
+        else blackCount++;
+      }
+    }
+  }
+  if (redCount === 1 && blackCount === 1) {
+    gameOver = true;
+    showGameOver('和棋', '子力不足');
+  }
+}
+
+function showGameOver(title, reason) {
+  document.getElementById('gameOverTitle').textContent = title;
+  document.getElementById('gameOverReason').textContent = reason;
+  document.getElementById('gameOverModal').classList.add('show');
+}
+
+/* ===== Controls ===== */
+document.getElementById('btnUndo').addEventListener('click', () => {
+  if (gameMode === 'online') return;
+  if (gameMode === 'ai' && currentTurn !== playerColor) return;
+
+  if (moveHistory.length === 0) return;
+  const last = moveHistory.pop();
+  board[last.fromR][last.fromC] = last.piece;
+  board[last.toR][last.toC] = last.captured;
+  currentTurn = getPieceColor(last.piece);
+
+  if (gameMode === 'ai' && moveHistory.length > 0) {
+    const aiLast = moveHistory.pop();
+    board[aiLast.fromR][aiLast.fromC] = aiLast.piece;
+    board[aiLast.toR][aiLast.toC] = aiLast.captured;
+    currentTurn = getPieceColor(aiLast.piece);
+  }
+
+  gameOver = false;
+  document.getElementById('gameOverModal').classList.remove('show');
+  selectedPos = null;
+  validMoves = [];
+  updateUI();
+  renderBoard();
+});
+
+document.getElementById('btnReset').addEventListener('click', () => {
+  initBoard();
+  updateUI();
+  renderBoard();
+  document.getElementById('gameOverModal').classList.remove('show');
+  if (gameMode === 'ai' && playerColor === 'b') {
+    setTimeout(aiMove, 500);
+  }
+});
+
+document.getElementById('btnFlip').addEventListener('click', () => {
+  flipped = !flipped;
+  renderBoard();
+});
+
+/* ===== Online ===== */
+function initOnline() {
+  const myId = sessionStorage.getItem('peerId');
+  const connId = sessionStorage.getItem('connPeerId');
+  if (!myId || !connId) {
+    alert('联机信息丢失');
+    return;
+  }
+
+  peer = new Peer(myId, { host: 'peerjs.92k.de', port: 443, secure: true });
+  peer.on('open', () => {
+    if (isHost) {
+      peer.on('connection', (connection) => {
+        conn = connection;
+        setupConnection();
+      });
+    } else {
+      conn = peer.connect(connId, { reliable: true });
+      setupConnection();
+    }
+  });
+}
+
+function setupConnection() {
+  if (!conn) return;
+
+  function onOpen() {
+    document.getElementById('statusText').textContent = '已连接 — ' + (playerColor === 'r' ? '红方' : '黑方');
+  }
+
+  if (conn.open) {
+    onOpen();
+  } else {
+    conn.on('open', onOpen);
+  }
+
+  conn.on('data', (data) => {
+    if (data.type === 'move') {
+      board[data.m.toR][data.m.toC] = board[data.m.fromR][data.m.fromC];
+      board[data.m.fromR][data.m.fromC] = '';
+      moveHistory.push({ ...data.m, piece: board[data.m.toR][data.m.toC] });
+      currentTurn = currentTurn === 'r' ? 'b' : 'r';
+      updateUI();
+      renderBoard();
+      checkGameEnd();
+    }
+  });
+}
+
+/* ===== Init ===== */
+renderBoard();
+updateUI();
+
+if (gameMode === 'ai' && playerColor === 'b') {
+  setTimeout(aiMove, 500);
+}
+
+/* ===== Background Music ===== */
+const MUSIC_TRACKS = [
+  {
+    name: '古筝 - 高山流水',
+    url: 'https://cdn.pixabay.com/download/audio/2022/10/14/audio_9939f792cb.mp3?filename=chinese-guzheng-111205.mp3'
+  },
+  {
+    name: '笛子 - 江南春色',
+    url: 'https://cdn.pixabay.com/download/audio/2022/03/24/audio_c8c91e3327.mp3?filename=chinese-traditional-9659.mp3'
+  },
+  {
+    name: '古琴 - 渔舟唱晚',
+    url: 'https://cdn.pixabay.com/download/audio/2022/01/18/audio_d0a13f69d2.mp3?filename=asian-background-9656.mp3'
+  }
+];
+
+let currentTrackIndex = Math.floor(Math.random() * MUSIC_TRACKS.length);
+let audioPlayer = new Audio();
+audioPlayer.volume = 0.3;
+audioPlayer.loop = false;
+
+function loadTrack(index) {
+  const track = MUSIC_TRACKS[index];
+  audioPlayer.src = track.url;
+  document.getElementById('musicName').textContent = track.name;
+}
+
+function toggleMusic() {
+  if (audioPlayer.paused) {
+    audioPlayer.play().catch(() => {
+      // Auto-play blocked, wait for user interaction
+    });
+    document.getElementById('btnMusicPlay').textContent = '⏸';
+  } else {
+    audioPlayer.pause();
+    document.getElementById('btnMusicPlay').textContent = '▶';
+  }
+}
+
+function nextTrack() {
+  let nextIndex;
+  do {
+    nextIndex = Math.floor(Math.random() * MUSIC_TRACKS.length);
+  } while (nextIndex === currentTrackIndex && MUSIC_TRACKS.length > 1);
+  currentTrackIndex = nextIndex;
+  loadTrack(currentTrackIndex);
+  audioPlayer.play().catch(() => {});
+  document.getElementById('btnMusicPlay').textContent = '⏸';
+}
+
+audioPlayer.addEventListener('ended', nextTrack);
+
+loadTrack(currentTrackIndex);
+
+document.getElementById('btnMusicPlay').addEventListener('click', toggleMusic);
+document.getElementById('btnMusicNext').addEventListener('click', nextTrack);
+document.getElementById('musicVolume').addEventListener('input', (e) => {
+  audioPlayer.volume = e.target.value / 100;
+});
+
+// Try to autoplay after first user interaction
+document.addEventListener('click', function tryAutoplay() {
+  if (audioPlayer.paused && audioPlayer.src) {
+    audioPlayer.play().then(() => {
+      document.getElementById('btnMusicPlay').textContent = '⏸';
+    }).catch(() => {});
+  }
+  document.removeEventListener('click', tryAutoplay);
+}, { once: true });

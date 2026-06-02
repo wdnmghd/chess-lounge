@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>中国象棋 — Chess Lounge</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div class="game-page">
+    <header class="game-header">
+      <div class="game-header-left">
+        <a href="index.html" class="btn-back">← 返回大厅</a>
+        <span class="game-title">中国象棋</span>
+      </div>
+      <div class="game-status" id="gameStatus">
+        <span class="turn-indicator turn-white" id="turnDot"></span>
+        <span id="statusText">红方走棋</span>
+      </div>
+    </header>
+
+    <div class="game-body">
+      <div class="board-container">
+        <div class="xiangqi-board" id="xiangqiBoard"></div>
+      </div>
+
+      <aside class="game-sidebar">
+        <div class="sidebar-section">
+          <div class="sidebar-title">走棋记录</div>
+          <div class="move-list" id="moveList"></div>
+        </div>
+
+        <div class="ai-thinking" id="aiThinking">
+          <div class="ai-dot"></div>
+          <div class="ai-dot"></div>
+          <div class="ai-dot"></div>
+          <span>AI 思考中...</span>
+        </div>
+
+        <div class="game-controls">
+          <button id="btnUndo">悔棋</button>
+          <button id="btnReset">重新开始</button>
+          <button id="btnFlip">翻转棋盘</button>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Game Over -->
+  <div class="gameover-overlay" id="gameOverModal">
+    <div class="gameover-box">
+      <div class="gameover-title" id="gameOverTitle">对局结束</div>
+      <div class="gameover-reason" id="gameOverReason"></div>
+      <button class="btn-primary" onclick="location.reload()">再来一局</button>
+    </div>
+  </div>
+
+  <!-- 背景音乐播放器 -->
+  <div class="music-player" id="musicPlayer">
+    <div class="music-info">
+      <span class="music-icon">🎵</span>
+      <span class="music-name" id="musicName">点击播放古风音乐</span>
+    </div>
+    <div class="music-controls">
+      <button class="music-btn" id="btnMusicPlay">▶</button>
+      <button class="music-btn" id="btnMusicNext">⏭</button>
+      <input type="range" class="music-volume" id="musicVolume" min="0" max="100" value="30">
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/peerjs@1.4.7/dist/peerjs.min.js"></script>
+  <script src="xiangqi-game.js"></script>
+</body>
+</html>

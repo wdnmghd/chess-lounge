@@ -1,0 +1,508 @@
+/* ===== Chess Game Engine ===== */
+
+const PIECES = {
+  w: { k: '♔', q: '♕', r: '♖', b: '♗', n: '♘', p: '♙' },
+  b: { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' }
+};
+
+const PIECE_VALUES = { p: 100, n: 320, b: 330, r: 500, q: 900, k: 20000 };
+
+// Piece-Square Tables (simplified, from white's perspective)
+const PST = {
+  p: [
+    [0,  0,  0,  0,  0,  0,  0,  0],
+    [50, 50, 50, 50, 50, 50, 50, 50],
+    [10, 10, 20, 30, 30, 20, 10, 10],
+    [5,  5, 10, 25, 25, 10,  5,  5],
+    [0,  0,  0, 20, 20,  0,  0,  0],
+    [5, -5,-10,  0,  0,-10, -5,  5],
+    [5, 10, 10,-20,-20, 10, 10,  5],
+    [0,  0,  0,  0,  0,  0,  0,  0]
+  ],
+  n: [
+    [-50,-40,-30,-30,-30,-30,-40,-50],
+    [-40,-20,  0,  0,  0,  0,-20,-40],
+    [-30,  0, 10, 15, 15, 10,  0,-30],
+    [-30,  5, 15, 20, 20, 15,  5,-30],
+    [-30,  0, 15, 20, 20, 15,  0,-30],
+    [-30,  5, 10, 15, 15, 10,  5,-30],
+    [-40,-20,  0,  5,  5,  0,-20,-40],
+    [-50,-40,-30,-30,-30,-30,-40,-50]
+  ],
+  b: [
+    [-20,-10,-10,-10,-10,-10,-10,-20],
+    [-10,  0,  0,  0,  0,  0,  0,-10],
+    [-10,  0,  5, 10, 10,  5,  0,-10],
+    [-10,  5,  5, 10, 10,  5,  5,-10],
+    [-10,  0, 10, 10, 10, 10,  0,-10],
+    [-10, 10, 10, 10, 10, 10, 10,-10],
+    [-10,  5,  0,  0,  0,  0,  5,-10],
+    [-20,-10,-10,-10,-10,-10,-10,-20]
+  ],
+  r: [
+    [0,  0,  0,  0,  0,  0,  0,  0],
+    [5, 10, 10, 10, 10, 10, 10,  5],
+    [-5,  0,  0,  0,  0,  0,  0, -5],
+    [-5,  0,  0,  0,  0,  0,  0, -5],
+    [-5,  0,  0,  0,  0,  0,  0, -5],
+    [-5,  0,  0,  0,  0,  0,  0, -5],
+    [-5,  0,  0,  0,  0,  0,  0, -5],
+    [0,  0,  0,  5,  5,  0,  0,  0]
+  ],
+  q: [
+    [-20,-10,-10, -5, -5,-10,-10,-20],
+    [-10,  0,  0,  0,  0,  0,  0,-10],
+    [-10,  0,  5,  5,  5,  5,  0,-10],
+    [-5,  0,  5,  5,  5,  5,  0, -5],
+    [0,  0,  5,  5,  5,  5,  0, -5],
+    [-10,  5,  5,  5,  5,  5,  0,-10],
+    [-10,  0,  5,  0,  0,  0,  0,-10],
+    [-20,-10,-10, -5, -5,-10,-10,-20]
+  ],
+  k: [
+    [-30,-40,-40,-50,-50,-40,-40,-30],
+    [-30,-40,-40,-50,-50,-40,-40,-30],
+    [-30,-40,-40,-50,-50,-40,-40,-30],
+    [-30,-40,-40,-50,-50,-40,-40,-30],
+    [-20,-30,-30,-40,-40,-30,-30,-20],
+    [-10,-20,-20,-20,-20,-20,-20,-10],
+    [20, 20,  0,  0,  0,  0, 20, 20],
+    [20, 30, 10,  0,  0, 10, 30, 20]
+  ]
+};
+
+/* ===== Game State ===== */
+let game = new Chess();
+let boardEl = document.getElementById('chessBoard');
+let selectedSquare = null;
+let validMoves = [];
+let moveHistory = [];
+let flipped = false;
+let gameMode = 'local';
+let playerColor = 'w';
+let aiDepth = 2;
+let isAiThinking = false;
+let peer = null;
+let conn = null;
+let isHost = false;
+
+/* ===== Parse URL ===== */
+const params = new URLSearchParams(location.search);
+gameMode = params.get('mode') || 'local';
+
+if (gameMode === 'online') {
+  isHost = params.get('host') !== 'false';
+  playerColor = isHost ? 'w' : 'b';
+  initOnline();
+} else if (gameMode === 'ai') {
+  playerColor = 'w';
+  const diff = params.get('difficulty') || 'medium';
+  if (diff === 'easy') aiDepth = 1;
+  else if (diff === 'hard') aiDepth = 3;
+  else aiDepth = 2; // medium
+}
+
+/* ===== Board Rendering ===== */
+function renderBoard() {
+  boardEl.innerHTML = '';
+  const board = game.board();
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const displayR = flipped ? 7 - r : r;
+      const displayC = flipped ? 7 - c : c;
+      const sq = board[displayR][displayC];
+      const squareName = 'abcdefgh'[displayC] + (8 - displayR);
+
+      const squareEl = document.createElement('div');
+      squareEl.className = 'chess-square ' + ((displayR + displayC) % 2 === 0 ? 'light' : 'dark');
+      squareEl.dataset.square = squareName;
+
+      if (sq) {
+        const pieceSpan = document.createElement('span');
+        pieceSpan.className = 'chess-piece ' + (sq.color === 'w' ? 'piece-white' : 'piece-black');
+        pieceSpan.textContent = PIECES[sq.color][sq.type];
+        squareEl.appendChild(pieceSpan);
+      }
+
+      // Highlight selected
+      if (selectedSquare === squareName) {
+        squareEl.classList.add('selected');
+      }
+
+      // Highlight last move
+      if (moveHistory.length > 0) {
+        const last = moveHistory[moveHistory.length - 1];
+        if (last.from === squareName || last.to === squareName) {
+          squareEl.classList.add('last-move');
+        }
+      }
+
+      // Highlight valid moves
+      if (validMoves.includes(squareName)) {
+        const targetSq = board[displayR][displayC];
+        if (targetSq && targetSq.color !== game.turn()) {
+          squareEl.classList.add('valid-capture');
+        } else {
+          squareEl.classList.add('valid-move');
+        }
+      }
+
+      squareEl.addEventListener('click', () => onSquareClick(squareName));
+      boardEl.appendChild(squareEl);
+    }
+  }
+}
+
+function onSquareClick(square) {
+  if (game.game_over()) return;
+  if (gameMode === 'ai' && game.turn() !== playerColor) return;
+  if (gameMode === 'online' && game.turn() !== playerColor) return;
+
+  // If a valid move destination is clicked, make the move
+  if (selectedSquare && validMoves.includes(square)) {
+    const moves = game.moves({ square: selectedSquare, verbose: true });
+    const move = moves.find(m => m.to === square);
+    if (move) {
+      if (move.flags.includes('p')) {
+        showPromotion(selectedSquare, square, move.flags);
+      } else {
+        makeMove(move.san);
+      }
+    }
+    selectedSquare = null;
+    validMoves = [];
+    renderBoard();
+    return;
+  }
+
+  // Select a piece
+  const piece = game.get(square);
+  if (piece && piece.color === game.turn()) {
+    selectedSquare = square;
+    const moves = game.moves({ square, verbose: true });
+    validMoves = moves.map(m => m.to);
+    renderBoard();
+  } else {
+    selectedSquare = null;
+    validMoves = [];
+    renderBoard();
+  }
+}
+
+function makeMove(san) {
+  const move = game.move(san);
+  if (!move) return;
+
+  moveHistory.push({ from: move.from, to: move.to, san: move.san });
+  updateUI();
+  renderBoard();
+
+  // Send to opponent if online
+  if (gameMode === 'online' && conn && conn.open) {
+    conn.send({ type: 'move', san: move.san });
+  }
+
+  checkGameEnd();
+
+  // AI turn
+  if (gameMode === 'ai' && !game.game_over() && game.turn() !== playerColor) {
+    setTimeout(aiMove, 300);
+  }
+}
+
+/* ===== Promotion ===== */
+function showPromotion(from, to, flags) {
+  const modal = document.getElementById('promotionModal');
+  const options = document.getElementById('promotionOptions');
+  const color = game.turn();
+  const pieces = flags.includes('k') ? ['n', 'b', 'r', 'q'] : ['q', 'r', 'b', 'n'];
+
+  options.innerHTML = '';
+  pieces.forEach(type => {
+    const btn = document.createElement('div');
+    btn.className = 'promotion-piece';
+    btn.textContent = PIECES[color][type];
+    btn.addEventListener('click', () => {
+      modal.classList.remove('show');
+      makeMove(from + to + type);
+    });
+    options.appendChild(btn);
+  });
+
+  modal.classList.add('show');
+}
+
+/* ===== AI ===== */
+function aiMove() {
+  if (game.game_over()) return;
+  isAiThinking = true;
+  document.getElementById('aiThinking').classList.add('show');
+
+  setTimeout(() => {
+    const bestMove = findBestMove(game, aiDepth);
+    if (bestMove) {
+      makeMove(bestMove);
+    }
+    isAiThinking = false;
+    document.getElementById('aiThinking').classList.remove('show');
+  }, 100);
+}
+
+function findBestMove(game, depth) {
+  const moves = game.moves();
+  if (moves.length === 0) return null;
+
+  let bestMove = null;
+  let bestValue = -Infinity;
+
+  for (const move of moves) {
+    game.move(move);
+    const value = minimax(game, depth - 1, -Infinity, Infinity, false);
+    game.undo();
+
+    if (value > bestValue) {
+      bestValue = value;
+      bestMove = move;
+    }
+  }
+
+  return bestMove;
+}
+
+function minimax(game, depth, alpha, beta, isMaximizing) {
+  if (depth === 0 || game.game_over()) {
+    return evaluateBoard(game);
+  }
+
+  const moves = game.moves();
+
+  if (isMaximizing) {
+    let maxEval = -Infinity;
+    for (const move of moves) {
+      game.move(move);
+      const eval_ = minimax(game, depth - 1, alpha, beta, false);
+      game.undo();
+      maxEval = Math.max(maxEval, eval_);
+      alpha = Math.max(alpha, eval_);
+      if (beta <= alpha) break;
+    }
+    return maxEval;
+  } else {
+    let minEval = Infinity;
+    for (const move of moves) {
+      game.move(move);
+      const eval_ = minimax(game, depth - 1, alpha, beta, true);
+      game.undo();
+      minEval = Math.min(minEval, eval_);
+      beta = Math.min(beta, eval_);
+      if (beta <= alpha) break;
+    }
+    return minEval;
+  }
+}
+
+function evaluateBoard(game) {
+  if (game.in_checkmate()) {
+    return game.turn() === 'w' ? -100000 : 100000;
+  }
+  if (game.in_draw() || game.in_stalemate() || game.in_threefold_repetition()) {
+    return 0;
+  }
+
+  const board = game.board();
+  let score = 0;
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const piece = board[r][c];
+      if (!piece) continue;
+
+      const value = PIECE_VALUES[piece.type];
+      let pst = PST[piece.type][piece.color === 'w' ? r : 7 - r][c];
+      if (piece.color === 'w') {
+        score += value + pst;
+      } else {
+        score -= value + pst;
+      }
+    }
+  }
+
+  // Mobility bonus
+  const mobility = game.moves().length * 10;
+  score += game.turn() === 'w' ? mobility : -mobility;
+
+  // Check bonus
+  if (game.in_check()) {
+    score += game.turn() === 'w' ? -50 : 50;
+  }
+
+  return game.turn() === 'w' ? score : -score;
+}
+
+/* ===== UI Updates ===== */
+function updateUI() {
+  const turn = game.turn();
+  document.getElementById('turnDot').className = 'turn-indicator ' + (turn === 'w' ? 'turn-white' : 'turn-black');
+
+  let statusText = '';
+  if (game.in_checkmate()) {
+    statusText = (turn === 'w' ? '黑方' : '白方') + '获胜！';
+  } else if (game.in_draw()) {
+    statusText = '和棋';
+  } else if (game.in_stalemate()) {
+    statusText = '逼和';
+  } else if (game.in_check()) {
+    statusText = (turn === 'w' ? '白方' : '黑方') + '被将军！';
+  } else {
+    statusText = (turn === 'w' ? '白方' : '黑方') + '走棋';
+  }
+  const diffLabel = gameMode === 'ai' ? ' [' + {1:'简单',2:'中等',3:'困难'}[aiDepth] + ']' : '';
+  document.getElementById('statusText').textContent = statusText + diffLabel;
+
+  // Move list
+  const moveList = document.getElementById('moveList');
+  moveList.innerHTML = '';
+  for (let i = 0; i < moveHistory.length; i += 2) {
+    const row = document.createElement('div');
+    row.className = 'move-row';
+    row.innerHTML = `
+      <span class="move-num">${Math.floor(i / 2) + 1}.</span>
+      <span class="move-white">${moveHistory[i]?.san || ''}</span>
+      <span class="move-black">${moveHistory[i + 1]?.san || ''}</span>
+    `;
+    moveList.appendChild(row);
+  }
+  moveList.scrollTop = moveList.scrollHeight;
+}
+
+function checkGameEnd() {
+  if (!game.game_over()) return;
+
+  let title = '';
+  let reason = '';
+
+  if (game.in_checkmate()) {
+    title = game.turn() === 'w' ? '黑方获胜！' : '白方获胜！';
+    reason = '将杀';
+  } else if (game.in_stalemate()) {
+    title = '和棋';
+    reason = '逼和 — 无合法走棋且未被将军';
+  } else if (game.in_threefold_repetition()) {
+    title = '和棋';
+    reason = '三次重复局面';
+  } else if (game.insufficient_material()) {
+    title = '和棋';
+    reason = '子力不足';
+  } else {
+    title = '和棋';
+    reason = '50步规则';
+  }
+
+  document.getElementById('gameOverTitle').textContent = title;
+  document.getElementById('gameOverReason').textContent = reason;
+  document.getElementById('gameOverModal').classList.add('show');
+}
+
+/* ===== Controls ===== */
+document.getElementById('btnUndo').addEventListener('click', () => {
+  if (gameMode === 'online') return;
+  if (gameMode === 'ai' && game.turn() !== playerColor) return;
+
+  game.undo();
+  if (gameMode === 'ai') game.undo();
+  moveHistory.pop();
+  if (gameMode === 'ai') moveHistory.pop();
+
+  selectedSquare = null;
+  validMoves = [];
+  updateUI();
+  renderBoard();
+});
+
+document.getElementById('btnReset').addEventListener('click', () => {
+  game = new Chess();
+  moveHistory = [];
+  selectedSquare = null;
+  validMoves = [];
+  updateUI();
+  renderBoard();
+
+  if (gameMode === 'ai' && playerColor === 'b') {
+    setTimeout(aiMove, 500);
+  }
+});
+
+document.getElementById('btnFlip').addEventListener('click', () => {
+  flipped = !flipped;
+  renderBoard();
+});
+
+/* ===== Online (PeerJS) ===== */
+function initOnline() {
+  const myId = sessionStorage.getItem('peerId');
+  const connId = sessionStorage.getItem('connPeerId');
+
+  if (!myId || !connId) {
+    alert('联机信息丢失，请返回大厅重新创建房间');
+    return;
+  }
+
+  peer = new Peer(myId, {
+    host: 'peerjs.92k.de',
+    port: 443,
+    secure: true
+  });
+
+  peer.on('open', () => {
+    if (isHost) {
+      peer.on('connection', (connection) => {
+        conn = connection;
+        setupOnlineConnection();
+      });
+    } else {
+      conn = peer.connect(connId, { reliable: true });
+      setupOnlineConnection();
+    }
+  });
+
+  peer.on('error', (err) => {
+    console.error('Peer error:', err);
+  });
+}
+
+function setupOnlineConnection() {
+  if (!conn) return;
+
+  function onOpen() {
+    document.getElementById('statusText').textContent = '已连接 — ' + (playerColor === 'w' ? '白方' : '黑方');
+  }
+
+  if (conn.open) {
+    onOpen();
+  } else {
+    conn.on('open', onOpen);
+  }
+
+  conn.on('data', (data) => {
+    if (data.type === 'move') {
+      game.move(data.san);
+      moveHistory.push({ san: data.san });
+      updateUI();
+      renderBoard();
+      checkGameEnd();
+    }
+  });
+
+  conn.on('close', () => {
+    alert('对方已断开连接');
+  });
+}
+
+/* ===== Init ===== */
+renderBoard();
+updateUI();
+
+if (gameMode === 'ai' && playerColor === 'b') {
+  setTimeout(aiMove, 500);
+}
