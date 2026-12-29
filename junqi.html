@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>军棋 — Chess Lounge</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    /* ===== Junqi (军棋) board ===== */
+    .junqi-wrap { position: relative; padding: 14px; background: linear-gradient(160deg, #2e3b33, #232b26); border: 2px solid #46564c; border-radius: 12px; box-shadow: var(--shadow); }
+    .junqi-board { display: grid; grid-template-columns: repeat(5, min(15.5vw, 62px)); grid-template-rows: repeat(12, min(12.4vw, 50px)); position: relative; }
+    .junqi-cell { position: relative; display: flex; align-items: center; justify-content: center; cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent; }
+    .junqi-cell::before { content: ''; position: absolute; background: rgba(232, 224, 213, 0.28); }
+    .junqi-cell.rail-h::before { left: 0; right: 0; top: 50%; height: 3px; transform: translateY(-50%); background: rgba(212, 165, 116, 0.55); }
+    .junqi-cell.rail-v::after { content: ''; position: absolute; top: 0; bottom: 0; left: 50%; width: 3px; transform: translateX(-50%); background: rgba(212, 165, 116, 0.55); }
+    .junqi-cell.road-h::before { left: 0; right: 0; top: 50%; height: 1px; transform: translateY(-50%); }
+    .junqi-cell.road-v::after { content: ''; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; transform: translateX(-50%); background: rgba(232, 224, 213, 0.28); }
+    .junqi-cell .cell-label { position: absolute; font-size: 0.58rem; color: rgba(240, 235, 227, 0.45); letter-spacing: 0.08em; pointer-events: none; z-index: 1; }
+    .junqi-cell.camp .cell-label { border: 1.5px solid rgba(126, 179, 106, 0.65); border-radius: 50%; width: 82%; height: 88%; display: flex; align-items: center; justify-content: center; color: rgba(160, 205, 145, 0.8); }
+    .junqi-cell.hq .cell-label { border: 1.5px solid rgba(212, 165, 116, 0.7); border-radius: 4px; width: 88%; height: 82%; display: flex; align-items: center; justify-content: center; color: rgba(212, 165, 116, 0.9); }
+    .junqi-cell.selected { box-shadow: inset 0 0 0 3px var(--accent); border-radius: 6px; }
+    .junqi-cell.last-move { background: rgba(126, 179, 106, 0.18); border-radius: 6px; }
+    .junqi-cell.hint::after { content: ''; position: absolute; width: 14px; height: 14px; border-radius: 50%; background: rgba(126, 179, 106, 0.85); z-index: 3; box-shadow: 0 0 8px rgba(126,179,106,0.7); }
+    .junqi-cell.hint-capture { box-shadow: inset 0 0 0 3px rgba(232, 85, 85, 0.85); border-radius: 6px; }
+    .junqi-divider { position: absolute; left: 14px; right: 14px; top: 50%; transform: translateY(-50%); text-align: center; pointer-events: none; z-index: 2; }
+    .junqi-divider span { background: #2a352e; color: rgba(240,235,227,0.55); font-size: 0.62rem; letter-spacing: 0.5em; padding: 1px 10px 1px 16px; border-radius: 10px; }
+    .junqi-piece { position: relative; z-index: 2; width: 88%; height: 78%; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: clamp(0.68rem, 3.4vw, 0.98rem); letter-spacing: 0.06em; box-shadow: 0 2px 6px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.25); border: 1px solid rgba(0,0,0,0.35); transition: transform 0.12s; }
+    .junqi-cell.selected .junqi-piece { transform: translateY(-3px) scale(1.05); }
+    .junqi-piece.red { background: linear-gradient(150deg, #c94f4f, #9c3232); color: #fff3e8; }
+    .junqi-piece.blue { background: linear-gradient(150deg, #4f6fc9, #324a8c); color: #eaf0ff; }
+    .junqi-piece.back.red { background: repeating-linear-gradient(45deg, #8c3a3a, #8c3a3a 6px, #7a3030 6px, #7a3030 12px); color: rgba(255,235,220,0.75); }
+    .junqi-piece.back.blue { background: repeating-linear-gradient(45deg, #3a4f8c, #3a4f8c 6px, #303f7a 6px, #303f7a 12px); color: rgba(225,235,255,0.75); }
+    .junqi-piece .known-dot { position: absolute; top: 2px; right: 4px; font-size: 0.5rem; color: #ffd98a; }
+    .junqi-toast { position: fixed; left: 50%; top: 18%; transform: translateX(-50%) translateY(-8px); background: rgba(24,24,34,0.94); border: 1px solid var(--accent); color: var(--text-primary); padding: 12px 22px; border-radius: 12px; font-size: 0.95rem; font-weight: 600; z-index: 120; opacity: 0; pointer-events: none; transition: all 0.25s; max-width: 90vw; text-align: center; }
+    .junqi-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+    .junqi-cover { position: fixed; inset: 0; z-index: 110; display: none; align-items: center; justify-content: center; background: rgba(16,16,24,0.97); text-align: center; padding: 24px; }
+    .junqi-cover.show { display: flex; }
+    .junqi-cover h2 { font-size: 1.5rem; margin-bottom: 12px; }
+    .junqi-cover p { color: var(--text-secondary); margin-bottom: 24px; line-height: 1.7; }
+    .setup-hint { font-size: 0.8rem; color: var(--text-secondary); line-height: 1.7; margin-bottom: 12px; }
+    .rules-box { font-size: 0.78rem; color: var(--text-secondary); line-height: 1.8; margin-top: 14px; }
+    .rules-box summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+    @media (max-width: 768px) { .junqi-wrap { padding: 8px; } .junqi-divider { left: 8px; right: 8px; } }
+  </style>
+</head>
+<body>
+  <div class="game-page">
+    <header class="game-header">
+      <div class="game-header-left">
+        <a href="index.html" class="btn-back">← 返回大厅</a>
+        <span class="game-title">军棋</span>
+      </div>
+      <div class="game-status" id="gameStatus">
+        <span class="turn-indicator" id="turnDot" style="background:#c94f4f"></span>
+        <span id="statusText">布阵阶段</span>
+      </div>
+    </header>
+
+    <div class="game-body">
+      <div class="board-container">
+        <div class="junqi-wrap">
+          <div class="junqi-board" id="junqiBoard"></div>
+          <div class="junqi-divider"><span>山界 · 前线</span></div>
+        </div>
+      </div>
+
+      <aside class="game-sidebar">
+        <div class="sidebar-section" id="setupPanel">
+          <div class="sidebar-title">布阵</div>
+          <p class="setup-hint" id="setupHint">点两枚自己的棋子互换位置。军旗须在大本营，地雷只能在后两行，炸弹不能在第一行，行营须留空。</p>
+          <div class="game-controls" style="margin-top:0">
+            <button id="btnRandomSetup">🎲 随机布阵</button>
+            <button id="btnStart" style="background:var(--accent);color:var(--bg-deep);font-weight:600">⚔️ 完成布阵，开战</button>
+          </div>
+        </div>
+
+        <div class="sidebar-section">
+          <div class="sidebar-title">战况记录</div>
+          <div class="move-list" id="moveList"></div>
+        </div>
+
+        <div class="ai-thinking" id="aiThinking">
+          <div class="ai-dot"></div>
+          <div class="ai-dot"></div>
+          <div class="ai-dot"></div>
+          <span>AI 思考中...</span>
+        </div>
+
+        <div class="game-controls">
+          <button id="btnResign">认输</button>
+          <button id="btnReset">重新开始</button>
+          <button onclick="location.href='index.html'">返回大厅</button>
+        </div>
+
+        <details class="rules-box">
+          <summary>规则速览</summary>
+          <p>大吃小：司令&gt;军长&gt;师长&gt;旅长&gt;团长&gt;营长&gt;连长&gt;排长&gt;工兵，同级同归于尽。炸弹碰谁都同归于尽；地雷不能动，只有工兵能挖、炸弹能炸；军旗被扛即负，司令阵亡会亮出军旗。</p>
+          <p>公路走一格，行营可斜走且里面的棋子不可被攻击；铁路上可直行任意格，工兵可在铁路上拐弯。山界只有左、中、右三列可通过。进入大本营的棋子不能再移动。</p>
+        </details>
+      </aside>
+    </div>
+  </div>
+
+  <div class="junqi-toast" id="toast"></div>
+
+  <!-- 本地双人交接遮挡 -->
+  <div class="junqi-cover" id="coverScreen">
+    <div>
+      <h2 id="coverTitle">请交接</h2>
+      <p id="coverText">为避免偷看布阵，请把设备交给对方后再继续。</p>
+      <button class="btn-primary" id="btnCoverOk">我已接手，继续</button>
+    </div>
+  </div>
+
+  <!-- Game Over -->
+  <div class="gameover-overlay" id="gameOverModal">
+    <div class="gameover-box">
+      <div class="gameover-title" id="gameOverTitle">对局结束</div>
+      <div class="gameover-reason" id="gameOverReason"></div>
+      <button class="btn-primary" onclick="location.reload()">再来一局</button>
+      <button class="btn-primary" style="background:transparent;border:1px solid var(--accent);color:var(--accent);margin-left:8px" onclick="location.href='index.html'">返回大厅</button>
+    </div>
+  </div>
+
+  <script src="junqi-game.js"></script>
+</body>
+</html>
