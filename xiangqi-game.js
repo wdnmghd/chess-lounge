@@ -468,7 +468,7 @@ function onSquareClick(r, c) {
   }
 }
 
-function executeMove(m) {
+function executeMove(m, fromRemote) {
   const piece = board[m.fromR][m.fromC];
   const captured = board[m.toR][m.toC];
   const san = `${PIECES[getPieceColor(piece)][getPieceType(piece)]}${String.fromCharCode(97+m.fromC)}${10-m.fromR}-${String.fromCharCode(97+m.toC)}${10-m.toR}`;
@@ -482,8 +482,8 @@ function executeMove(m) {
   updateUI();
   renderBoard();
 
-  if (gameMode === 'online' && conn && conn.open) {
-    conn.send({ type: 'move', m });
+  if (gameMode === 'online' && !fromRemote) {
+    sendMoveOnline({ m });
   }
 
   checkGameEnd();
@@ -760,52 +760,146 @@ var PEER_OPTS = { debug: 1, config: { iceServers: [
       { urls: 'turns:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
       { urls: 'turn:0.peerjs.com:3478', username: 'peerjs', credential: 'peerjsp' }
     ] } };
+/* 可靠同步：消息排队补发 + move ack 重发 + 校验失败/哈希不一致快照自愈 */
+let outbox = [], pendingAck = null, mySeq = 0, expectedSeq = 1;
+let syncPending = false, connPeerId = null, onlineConnected = false, reconnectTimer = null;
+function sendOnline(msg) {
+  if (conn && conn.open) { try { conn.send(msg); return; } catch (e) {} }
+  outbox.push(msg);
+}
+function flushOutbox() {
+  if (!conn || !conn.open) return;
+  const q = outbox; outbox = [];
+  q.forEach(m => { try { conn.send(m); } catch (e) { outbox.push(m); } });
+}
+function xiangqiHash() { return JSON.stringify(board) + '|' + currentTurn; }
+function sendSnapshot(force) {
+  sendOnline({ type: 'snapshot', force: !!force,
+    board: board.map(row => row.slice()), currentTurn, gameOver,
+    history: moveHistory.map(h => ({ fromR: h.fromR, fromC: h.fromC, toR: h.toR, toC: h.toC, san: h.san })),
+    senderSeq: mySeq, receivedSeq: expectedSeq - 1 });
+}
+function requestSync() { syncPending = true; sendOnline({ type: 'sync-request' }); }
+function sendMoveOnline(payload) {
+  mySeq++;
+  const msg = Object.assign({ type: 'move', seq: mySeq }, payload);
+  pendingAck = { seq: mySeq, msg, retries: 0, timer: null };
+  sendOnline(msg);
+  scheduleAckRetry();
+}
+function scheduleAckRetry() {
+  if (!pendingAck) return;
+  const delays = [1500, 2500, 4000, 6000, 8000, 10000];
+  pendingAck.timer = setTimeout(() => {
+    if (!pendingAck) return;
+    pendingAck.retries++;
+    if (pendingAck.retries > 8) { sendSnapshot(true); pendingAck.retries = 0; }
+    else sendOnline(pendingAck.msg);
+    scheduleAckRetry();
+  }, delays[Math.min(pendingAck.retries, delays.length - 1)]);
+}
+function clearPendingAck() {
+  if (pendingAck && pendingAck.timer) clearTimeout(pendingAck.timer);
+  pendingAck = null;
+}
+function onOnlineData(data) {
+  if (!data || typeof data.type !== 'string') return;
+  if (data.type === 'sync-request') { sendSnapshot(true); return; }
+  if (data.type === 'snapshot') {
+    const localVersion = mySeq + expectedSeq - 1;
+    const snapVersion = (data.senderSeq || 0) + (data.receivedSeq || 0);
+    if (!data.force && !syncPending && snapVersion < localVersion) return;
+    if (Array.isArray(data.board) && data.board.length === 10) {
+      board = data.board.map(row => row.slice());
+      currentTurn = data.currentTurn === 'b' ? 'b' : 'r';
+      gameOver = !!data.gameOver;
+      moveHistory = data.history || [];
+      expectedSeq = (data.senderSeq || 0) + 1;
+      mySeq = data.receivedSeq || 0;
+      clearPendingAck(); syncPending = false;
+      selectedPos = null; validMoves = [];
+      updateUI(); renderBoard();
+      sendOnline({ type: 'snapshot-ack', hash: xiangqiHash() });
+    }
+    return;
+  }
+  if (data.type === 'snapshot-ack') {
+    if (data.hash && data.hash !== xiangqiHash()) sendSnapshot(true);
+    return;
+  }
+  if (data.type === 'move-ack') {
+    if (pendingAck && data.seq === pendingAck.seq) {
+      clearPendingAck();
+      if (data.hash && data.hash !== xiangqiHash()) sendSnapshot(true);
+    }
+    return;
+  }
+  if (data.type === 'move') {
+    if (typeof data.seq === 'number' && data.seq < expectedSeq) {
+      sendOnline({ type: 'move-ack', seq: data.seq, hash: xiangqiHash() });
+      return;
+    }
+    const m = data.m || {};
+    const piece = board[m.fromR] && board[m.fromR][m.fromC];
+    if (data.seq !== expectedSeq || currentTurn === playerColor || !piece ||
+        getPieceColor(piece) !== currentTurn) { requestSync(); return; }
+    executeMove(m, true);
+    expectedSeq++;
+    sendOnline({ type: 'move-ack', seq: data.seq, hash: xiangqiHash() });
+  }
+}
 function initOnline() {
   const myId = sessionStorage.getItem('peerId');
-  const connId = sessionStorage.getItem('connPeerId');
-  if (!myId || !connId) {
+  connPeerId = sessionStorage.getItem('connPeerId');
+  if (!myId || !connPeerId) {
     alert('联机信息丢失');
     return;
   }
-
-  peer = new Peer(myId, PEER_OPTS); // 官方云 + ICE/TURN，与大厅同一配置
+  peer = new Peer(myId, PEER_OPTS);
+  if (isHost) {
+    peer.on('connection', (connection) => { conn = connection; setupConnection(); });
+  }
   peer.on('open', () => {
-    if (isHost) {
-      peer.on('connection', (connection) => {
-        conn = connection;
-        setupConnection();
-      });
-    } else {
-      conn = peer.connect(connId, { reliable: true });
+    if (!isHost && !onlineConnected) {
+      conn = peer.connect(connPeerId, { reliable: true });
       setupConnection();
     }
   });
   peer.on('disconnected', () => { if (peer && !peer.destroyed) peer.reconnect(); });
-  peer.on('error', (err) => { console.error('Peer error:', err); });
+  peer.on('error', (err) => {
+    console.error('Peer error:', err);
+    if (err.type === 'peer-unavailable' && !isHost && !onlineConnected) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        if (onlineConnected || !peer || peer.destroyed) return;
+        conn = peer.connect(connPeerId, { reliable: true });
+        setupConnection();
+      }, 2000);
+    }
+  });
 }
-
 function setupConnection() {
   if (!conn) return;
-
+  const thisConn = conn;
   function onOpen() {
+    if (conn !== thisConn) return;
+    onlineConnected = true;
+    flushOutbox();
     document.getElementById('statusText').textContent = '已连接 — ' + (playerColor === 'r' ? '红方' : '黑方');
+    if (moveHistory.length) { requestSync(); if (pendingAck) sendOnline(pendingAck.msg); }
   }
-
-  if (conn.open) {
-    onOpen();
-  } else {
-    conn.on('open', onOpen);
-  }
-
-  conn.on('data', (data) => {
-    if (data.type === 'move') {
-      board[data.m.toR][data.m.toC] = board[data.m.fromR][data.m.fromC];
-      board[data.m.fromR][data.m.fromC] = '';
-      moveHistory.push({ ...data.m, piece: board[data.m.toR][data.m.toC] });
-      currentTurn = currentTurn === 'r' ? 'b' : 'r';
-      updateUI();
-      renderBoard();
-      checkGameEnd();
+  if (conn.open) onOpen(); else conn.on('open', onOpen);
+  conn.on('data', onOnlineData);
+  conn.on('close', () => {
+    onlineConnected = false;
+    document.getElementById('statusText').textContent = '连接中断，正在重连…';
+    if (!isHost && peer && !peer.destroyed && connPeerId) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        if (onlineConnected || !peer || peer.destroyed) return;
+        conn = peer.connect(connPeerId, { reliable: true });
+        setupConnection();
+      }, 1500);
     }
   });
 }

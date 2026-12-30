@@ -692,7 +692,71 @@ function createSeqGuard(startAt) {
       return true;
     },
     expected: () => expected,
+    reset(next) { expected = next || 1; },
   };
+}
+
+/* ---------- 联机可靠同步：全量快照 + 状态哈希 ----------
+ * 快照含每子 side/type/faceUp/knownTo/frozen 等全部状态字段，双方以
+ * 同一绝对坐标系（蓝上红下）序列化，渲染翻转不影响坐标。 */
+function serializeSnapshot(board, state) {
+  const pieces = [];
+  for (let r = 0; r < 12; r++) for (let c = 0; c < 5; c++) {
+    const p = board[r][c];
+    if (p) pieces.push({
+      r, c, side: p.side, type: p.type, faceUp: !!p.faceUp,
+      knownTo: { red: !!(p.knownTo && p.knownTo.red), blue: !!(p.knownTo && p.knownTo.blue) },
+      frozen: !!p.frozen, chaosMovable: !!p.chaosMovable, noFreeze: !!p.noFreeze,
+    });
+  }
+  return {
+    pieces,
+    turn: state.turn, phase: state.phase, gameMode: state.gameMode,
+    flagRevealed: { red: !!state.flagRevealed.red, blue: !!state.flagRevealed.blue },
+    halfMovesSinceCapture: state.halfMovesSinceCapture || 0,
+    lastMove: state.lastMove || null,
+    winner: state.winner || null, winReason: state.winReason || null,
+    senderSeq: state.senderSeq || 0,       // 发送方已发出的行动数
+    receivedSeq: state.receivedSeq || 0,   // 发送方已收到的对方行动数
+  };
+}
+function boardFromSnapshot(snap) {
+  if (!snap || !Array.isArray(snap.pieces) || snap.pieces.length > 50) return null;
+  const board = emptyBoard();
+  const counts = { red: {}, blue: {} };
+  for (const item of snap.pieces) {
+    if (!item || !PIECE_DEFS[item.type] || !inBoard(item.r, item.c)) return null;
+    if (item.side !== 'red' && item.side !== 'blue') return null;
+    if (board[item.r][item.c]) return null;
+    counts[item.side][item.type] = (counts[item.side][item.type] || 0) + 1;
+    if (counts[item.side][item.type] > PIECE_DEFS[item.type].count) return null;
+    const p = makePiece(item.side, item.type);
+    p.faceUp = !!item.faceUp;
+    p.knownTo = item.knownTo
+      ? { red: !!item.knownTo.red, blue: !!item.knownTo.blue }
+      : { red: item.side === 'red', blue: item.side === 'blue' };
+    p.frozen = !!item.frozen;
+    p.chaosMovable = !!item.chaosMovable;
+    p.noFreeze = !!item.noFreeze;
+    board[item.r][item.c] = p;
+  }
+  return board;
+}
+/* 状态哈希（FNV-1a）：棋盘 + 回合 + 阶段，双方算法一致即可比对 */
+function stateHash(board, turn, phase) {
+  let s = turn + '|' + phase + '|';
+  for (let r = 0; r < 12; r++) for (let c = 0; c < 5; c++) {
+    const p = board[r][c];
+    s += p ? (p.side[0] + p.type + (p.faceUp ? 'u' : 'd') +
+      (p.knownTo.red ? 'R' : '') + (p.knownTo.blue ? 'B' : '') +
+      (p.frozen ? 'f' : '') + ';') : '.';
+  }
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16);
 }
 
 if (typeof module !== 'undefined' && module.exports) {
@@ -702,7 +766,7 @@ if (typeof module !== 'undefined' && module.exports) {
     pieceMoves, allMoves, battle, aiChooseMove,
     revealAll, generateChaosBoard, chaosActions, aiChooseChaosAction,
     applyAction, serializeSetup, applySetup, serializeChaos, boardFromChaos,
-    createSeqGuard, otherSide,
+    createSeqGuard, otherSide, serializeSnapshot, boardFromSnapshot, stateHash,
   };
 }
 
@@ -750,6 +814,14 @@ if (typeof document !== 'undefined') {
   let myReady = false, oppReady = false;       // 布阵完成标记
   let myRematch = false, oppRematch = false;   // 再来一局确认
   let chaosAcked = false;
+  let winner = null, winReason = null;
+  /* 可靠同步状态 */
+  let outbox = [];                 // conn 未 open 时排队，open 后补发
+  let pendingAck = null;           // {seq,msg,retries,timer} 等待对方 ack 的行动
+  let syncPending = false;         // 已请求快照，收到即应用
+  let reliableTimers = {};         // start/setup/chaos-board 重发定时器
+  let connPeerId = null;           // 对方 Peer ID（客人重连用）
+  let reconnectTimer = null;
 
   /* 选完模式点开始后初始化对局 */
   function initGame() {
@@ -765,6 +837,9 @@ if (typeof document !== 'undefined') {
     myReady = false; oppReady = false;
     myRematch = false; oppRematch = false;
     chaosAcked = false;
+    winner = null; winReason = null;
+    clearPendingAck();
+    syncPending = false;
     moveListEl.innerHTML = '';
     document.getElementById('gameOverModal').classList.remove('show');
     document.getElementById('btnRematch').textContent = '再来一局';
@@ -786,7 +861,7 @@ if (typeof document !== 'undefined') {
         phase = 'setup';
         busy = true;
         setStatus('混乱战斗 · 布局已生成，等待对方确认…', mySide);
-        sendOnline({ type: 'chaos-board', gid: gameId, pieces: serializeChaos(board) });
+        sendReliable('chaos', { type: 'chaos-board', gid: gameId, pieces: serializeChaos(board) });
         render();
         return;
       }
@@ -1002,7 +1077,7 @@ if (typeof document !== 'undefined') {
       if (myReady) return;
       myReady = true;
       document.getElementById('btnStart').disabled = true;
-      sendOnline({ type: 'setup', gid: gameId, pieces: serializeSetup(board, mySide) });
+      sendReliable('setup', { type: 'setup', gid: gameId, pieces: serializeSetup(board, mySide) });
       if (oppReady) startPlay();
       else {
         setStatus('布阵完成，等待对方布阵…', mySide);
@@ -1042,7 +1117,8 @@ if (typeof document !== 'undefined') {
     checkNoMoves();
   }
 
-  function endGame(winner, reason) {
+  function endGame(w, reason) {
+    winner = w; winReason = reason;
     phase = 'over';
     busy = false;
     aiThinking.classList.remove('show');
@@ -1069,7 +1145,7 @@ if (typeof document !== 'undefined') {
   /* 混乱战斗翻棋 */
   function doFlip(r, c, fromRemote) {
     const res = applyAction(board, turn, gameMode, { kind: 'flip', at: [r, c] });
-    if (!res.ok) return;
+    if (!res.ok) return false;
     lastMove = { from: [r, c], to: [r, c] };
     const msg = SIDE_NAME[turn] + '翻开 ' + coordName(r, c) + '：' +
       SIDE_NAME[res.flipped.side] + PIECE_DEFS[res.flipped.type].name;
@@ -1077,6 +1153,7 @@ if (typeof document !== 'undefined') {
     logMove(msg);
     if (mode === 'online' && !fromRemote) sendAction({ kind: 'flip', at: [r, c] });
     advanceTurn(true); // 翻棋算进展，重置判和计数
+    return true;
   }
 
   /* 一回合结束：判和计数、换边、AI/本地交接 */
@@ -1139,12 +1216,14 @@ if (typeof document !== 'undefined') {
   function doMove(from, to, fromRemote) {
     const [fr, fc] = from, [tr, tc] = to;
     const res = applyAction(board, turn, gameMode, { kind: 'move', from, to });
-    if (!res.ok) return;
+    if (!res.ok) return false;
     lastMove = { from, to };
     if (mode === 'online' && !fromRemote) sendAction({ kind: 'move', from, to });
 
     if (!res.defender) {
-      logMove(SIDE_NAME[res.attacker.side] + ' ' + coordName(fr, fc) + ' → ' + coordName(tr, tc));
+      const mvMsg = SIDE_NAME[res.attacker.side] + ' ' + coordName(fr, fc) + ' → ' + coordName(tr, tc);
+      logMove(mvMsg);
+      if (fromRemote) toast('对方走棋：' + mvMsg);
     } else {
       const aName = SIDE_NAME[res.attacker.side] + PIECE_DEFS[res.attacker.type].name;
       const dName = SIDE_NAME[res.defender.side] + PIECE_DEFS[res.defender.type].name;
@@ -1162,10 +1241,11 @@ if (typeof document !== 'undefined') {
       if (res.flagCaptured) {
         render();
         endGame(res.winner, aName + '扛走' + dName);
-        return;
+        return true;
       }
     }
     advanceTurn(res.captured);
+    return true;
   }
 
   document.getElementById('btnResign').addEventListener('click', () => {
@@ -1275,19 +1355,128 @@ if (typeof document !== 'undefined') {
       gameId++;
       mySeq = 0;
       seqGuard = createSeqGuard(1);
-      sendOnline({ type: 'start', gid: gameId, gameMode });
+      sendReliable('start', { type: 'start', gid: gameId, gameMode });
     }
     modeSelectEl.classList.add('hidden');
     initGame();
   });
 
-  /* ---------- 联机（PeerJS P2P，与大厅/象棋同一套连接方式） ---------- */
+  /* ---------- 联机可靠同步（PeerJS P2P） ----------
+   * 旧版问题：sendOnline 在 conn 未 open 时静默丢弃；action 校验失败
+   * （seq 跳号/phase/turn 不符/走法执行失败）静默 return 且序号已被
+   * 消费，双方永久卡死无自愈。新版：消息排队补发 + action ack 重发 +
+   * 校验失败回 sync-request 拉全量快照 + ack 带状态哈希比对纠正 +
+   * 断线重连后自动请求快照。 */
   function sendOnline(msg) {
-    if (conn && conn.open) conn.send(msg);
+    if (conn && conn.open) { try { conn.send(msg); return; } catch (e) {} }
+    outbox.push(msg); // 不静默丢弃，open 后补发
+  }
+  function flushOutbox() {
+    if (!conn || !conn.open) return;
+    const q = outbox; outbox = [];
+    q.forEach(m => { try { conn.send(m); } catch (e) { outbox.push(m); } });
+  }
+  function currentHash() { return stateHash(board, turn, phase); }
+  function makeSnapshot(force) {
+    return {
+      type: 'snapshot', gid: gameId, force: !!force,
+      snap: serializeSnapshot(board, {
+        turn, phase, gameMode, flagRevealed, halfMovesSinceCapture,
+        lastMove, winner, winReason,
+        senderSeq: mySeq, receivedSeq: seqGuard.expected() - 1,
+      }),
+      hash: currentHash(),
+    };
+  }
+  function sendSnapshot(force) { sendOnline(makeSnapshot(force)); }
+  function requestSync(reason) {
+    syncPending = true;
+    sendOnline({ type: 'sync-request', gid: gameId, reason: reason || '' });
+    toast('棋盘同步中…');
+  }
+  function clearPendingAck() {
+    if (pendingAck && pendingAck.timer) clearTimeout(pendingAck.timer);
+    pendingAck = null;
   }
   function sendAction(action) {
     mySeq++;
-    sendOnline({ type: 'action', gid: gameId, seq: mySeq, action });
+    const msg = { type: 'action', gid: gameId, seq: mySeq, action };
+    pendingAck = { seq: mySeq, msg, retries: 0, timer: null };
+    sendOnline(msg);
+    scheduleAckRetry();
+  }
+  function scheduleAckRetry() {
+    if (!pendingAck) return;
+    const delays = [1500, 2500, 4000, 6000, 8000, 10000];
+    const delay = delays[Math.min(pendingAck.retries, delays.length - 1)];
+    pendingAck.timer = setTimeout(() => {
+      if (!pendingAck) return;
+      pendingAck.retries++;
+      if (pendingAck.retries > 8) {
+        // 多次重发仍无 ack：发全量快照兜底（对方以快照为准恢复）
+        toast('同步超时，正在发送棋盘快照恢复…');
+        sendSnapshot(true);
+        pendingAck.retries = 0;
+        scheduleAckRetry();
+        return;
+      }
+      toast('同步中…（重发第 ' + pendingAck.retries + ' 次）');
+      sendOnline(pendingAck.msg);
+      scheduleAckRetry();
+    }, delay);
+  }
+  /* start/setup/chaos-board 等关键消息重发直到对方 ack */
+  function sendReliable(key, msg) {
+    stopReliable(key);
+    let tries = 0;
+    const send = () => { sendOnline(msg); };
+    send();
+    reliableTimers[key] = setInterval(() => {
+      if (++tries > 10) { stopReliable(key); return; }
+      send();
+    }, 2000);
+  }
+  function stopReliable(key) {
+    if (reliableTimers[key]) { clearInterval(reliableTimers[key]); delete reliableTimers[key]; }
+  }
+  function applySnapshot(data) {
+    const snap = data.snap;
+    const b = boardFromSnapshot(snap);
+    if (!b) return false;
+    const localVersion = mySeq + (seqGuard.expected() - 1);
+    const snapVersion = (snap.senderSeq || 0) + (snap.receivedSeq || 0);
+    if (!data.force && !syncPending && snapVersion < localVersion) return false; // 旧快照忽略
+    board = b;
+    turn = snap.turn === 'blue' ? 'blue' : 'red';
+    gameMode = ['chaos', 'open'].includes(snap.gameMode) ? snap.gameMode : 'default';
+    flagRevealed = snap.flagRevealed || { red: false, blue: false };
+    halfMovesSinceCapture = snap.halfMovesSinceCapture || 0;
+    lastMove = snap.lastMove || null;
+    winner = snap.winner || null; winReason = snap.winReason || null;
+    // 序号对齐：对方已发的我下次期望 senderSeq+1；我已发的以对方收到的为准
+    seqGuard.reset((snap.senderSeq || 0) + 1);
+    mySeq = snap.receivedSeq || 0;
+    clearPendingAck();
+    syncPending = false;
+    viewer = mySide;
+    selected = null; hints = [];
+    if (snap.phase === 'over' || winner) {
+      phase = 'over'; busy = false;
+      setupPanel.style.display = 'none';
+      endGame(winner, winReason || '对局结束');
+    } else if (snap.phase === 'play') {
+      phase = 'play'; busy = false;
+      setupPanel.style.display = 'none';
+      setStatus(turn === mySide
+        ? SIDE_NAME[turn] + (gameMode === 'chaos' ? '行动（翻棋或移动）' : '走棋') + '（你）'
+        : '等待对方' + (gameMode === 'chaos' ? '行动' : '走棋') + '…', turn);
+      toast('棋盘已同步' + (turn === mySide ? '，轮到你走棋' : ''));
+    } else {
+      phase = snap.phase || 'setup';
+    }
+    render();
+    sendOnline({ type: 'snapshot-ack', gid: gameId, hash: currentHash() });
+    return true;
   }
   function onOnlineData(data) {
     if (!data || typeof data.type !== 'string') return;
@@ -1301,6 +1490,8 @@ if (typeof document !== 'undefined') {
     }
     if (data.type === 'start') {
       if (isHost) return;
+      sendOnline({ type: 'start-ack', gid: data.gid });
+      if (data.gid === gameId && phase !== 'select') return; // 重发去重
       gameId = data.gid;
       gameMode = ['chaos', 'open'].includes(data.gameMode) ? data.gameMode : 'default';
       mySeq = 0;
@@ -1310,8 +1501,15 @@ if (typeof document !== 'undefined') {
       initGame();
       return;
     }
+    if (data.type === 'start-ack') { stopReliable('start'); return; }
+    if (data.gid !== gameId) {
+      // gid 不符多为上一局残留；但若我还在 select 而对方已开局，请求快照自愈
+      if (phase !== 'select' && (data.type === 'action' || data.type === 'sync-request')) {
+        sendOnline({ type: 'sync-request', gid: gameId, reason: 'gid-mismatch' });
+      }
+      return;
+    }
     if (data.type === 'rematch') {
-      if (data.gid !== gameId) return;
       oppRematch = true;
       if (myRematch) backToModeSelect();
       else {
@@ -1320,11 +1518,12 @@ if (typeof document !== 'undefined') {
       }
       return;
     }
-    if (data.gid !== gameId) return; // 上一局的残留消息
     if (data.type === 'setup') {
+      sendOnline({ type: 'setup-ack', gid: gameId });
       if (oppReady) return;
       if (!applySetup(board, otherSide(mySide), data.pieces)) {
-        toast('收到对方布阵但校验失败');
+        toast('收到对方布阵但校验失败，正在请求同步…');
+        requestSync('setup-invalid');
         return;
       }
       oppReady = true;
@@ -1333,23 +1532,26 @@ if (typeof document !== 'undefined') {
       else render();
       return;
     }
+    if (data.type === 'setup-ack') { stopReliable('setup'); return; }
     if (data.type === 'chaos-board') {
       if (isHost) return;
+      sendOnline({ type: 'chaos-ack', gid: gameId });
+      if (phase === 'play') return; // 重发去重
       const b = boardFromChaos(data.pieces);
-      if (!b) { toast('收到布局但校验失败'); return; }
+      if (!b) { toast('收到布局但校验失败，正在请求同步…'); requestSync('chaos-invalid'); return; }
       board = b;
       phase = 'play';
       busy = false;
       turn = 'red';
       viewer = mySide;
       setupPanel.style.display = 'none';
-      sendOnline({ type: 'chaos-ack', gid: gameId });
       setStatus('混乱战斗 · 等待对方行动…', 'red');
       logMove('混乱战斗开始：50 子随机散布，红方先行');
       render();
       return;
     }
     if (data.type === 'chaos-ack') {
+      stopReliable('chaos');
       if (!isHost || chaosAcked) return;
       chaosAcked = true;
       phase = 'play';
@@ -1365,42 +1567,95 @@ if (typeof document !== 'undefined') {
       if (phase === 'play') endGame(mySide, SIDE_NAME[otherSide(mySide)] + '认输');
       return;
     }
+    if (data.type === 'sync-request') {
+      // 对方状态与我不一致：发全量快照（我方为准，因为对方主动请求）
+      if (phase === 'play' || phase === 'over') sendSnapshot(true);
+      else if (phase === 'setup' && myReady) {
+        sendReliable('setup', { type: 'setup', gid: gameId, pieces: serializeSetup(board, mySide) });
+      } else if (phase === 'setup' && gameMode === 'chaos' && isHost) {
+        sendReliable('chaos', { type: 'chaos-board', gid: gameId, pieces: serializeChaos(board) });
+      }
+      return;
+    }
+    if (data.type === 'snapshot') { applySnapshot(data); return; }
+    if (data.type === 'snapshot-ack') {
+      if (data.hash && data.hash !== currentHash() && phase === 'play') {
+        // 对方应用快照后仍与我不一致，再发一次强制快照
+        sendSnapshot(true);
+      }
+      return;
+    }
+    if (data.type === 'action-ack') {
+      if (pendingAck && data.seq === pendingAck.seq) {
+        clearPendingAck();
+        if (data.hash && data.hash !== currentHash() && (phase === 'play' || phase === 'over')) {
+          toast('双方棋盘不一致，正在同步纠正…');
+          sendSnapshot(true);
+        }
+      }
+      return;
+    }
     if (data.type === 'action') {
-      if (phase !== 'play') return;
-      if (turn === mySide) return; // 还没轮到对方，忽略
-      if (!seqGuard.accept(data.seq)) return; // 重复/乱序/跳号防护
+      const expected = seqGuard.expected();
+      if (typeof data.seq === 'number' && data.seq < expected) {
+        // 重复 action：不重复执行，但回 ack 让对方停止重发
+        sendOnline({ type: 'action-ack', gid: gameId, seq: data.seq, hash: currentHash() });
+        return;
+      }
+      if (data.seq !== expected || phase !== 'play' || turn === mySide) {
+        // 跳号/阶段不对/回合不对：不静默丢弃，请求快照自愈
+        requestSync('seq-or-phase');
+        return;
+      }
       const a = data.action || {};
-      if (a.kind === 'flip') doFlip(a.at[0], a.at[1], true);
-      else if (a.kind === 'move') doMove(a.from, a.to, true);
+      let ok = false;
+      if (a.kind === 'flip' && Array.isArray(a.at)) ok = doFlip(a.at[0], a.at[1], true);
+      else if (a.kind === 'move' && Array.isArray(a.from) && Array.isArray(a.to)) ok = doMove(a.from, a.to, true);
+      if (!ok) { requestSync('apply-failed'); return; }
+      seqGuard.accept(data.seq);
+      sendOnline({ type: 'action-ack', gid: gameId, seq: data.seq, hash: currentHash() });
+      if (phase === 'play' && turn === mySide) {
+        setStatus(SIDE_NAME[turn] + (gameMode === 'chaos' ? '行动（翻棋或移动）' : '走棋') + '（你）', turn);
+        render();
+      }
     }
   }
   function onOnlineDisconnect() {
     if (!onlineConnected) return;
     onlineConnected = false;
     busy = true;
-    setStatus('对方已断开连接', mySide);
-    toast('对方已断开连接');
+    setStatus('连接中断，正在重连…', mySide);
+    toast('连接中断，正在重连…');
     updateOnlineSelectUI();
-    if (phase === 'play' || phase === 'setup') {
-      document.getElementById('coverTitle').textContent = '连接已断开';
-      document.getElementById('coverText').textContent =
-        '对方已断开或网络中断。可以等对方回来后重新从大厅联机，或返回大厅。';
-      const btn = document.getElementById('btnCoverOk');
-      btn.textContent = '返回大厅';
-      coverEl.classList.add('show');
-      btn.onclick = () => { location.href = 'index.html'; };
+    // 客人主动重连房主；房主等待客人重连进来（connection 处理器常驻）
+    if (!isHost && peer && !peer.destroyed && connPeerId) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        if (onlineConnected || !peer || peer.destroyed) return;
+        conn = peer.connect(connPeerId, { reliable: true });
+        setupOnlineConnection();
+      }, 1500);
     }
   }
   function setupOnlineConnection() {
     if (!conn) return;
+    const thisConn = conn;
     const onOpen = () => {
+      if (conn !== thisConn) return;
+      const wasConnected = onlineConnected;
       onlineConnected = true;
+      busy = phase === 'select' ? busy : false;
+      coverEl.classList.remove('show');
+      flushOutbox();
       toast('联机已连接，你执' + (mySide === 'red' ? '红' : '蓝'));
       if (isHost) sendOnline({ type: 'mode', gameMode });
       syncModeSelect();
       updateOnlineSelectUI();
-      // 从房间系统进入（全员已准备）：房主自动开始，客人等 start 消息；
-      // 只自动一次，再来一局回到模式选择时由房主手动选模式开始
+      if (phase === 'play' || phase === 'over') {
+        // 重连后自动请求快照同步，确保不卡死
+        requestSync('reconnect');
+        if (pendingAck) sendOnline(pendingAck.msg);
+      }
       if (isHost && params.get('room') === '1' && phase === 'select' && !window.__junqiRoomAutoStarted) {
         window.__junqiRoomAutoStarted = true;
         setTimeout(() => { if (phase === 'select') btnModeStart.click(); }, 300);
@@ -1428,28 +1683,41 @@ if (typeof document !== 'undefined') {
     ] } };
   function initOnline() {
     const myId = sessionStorage.getItem('peerId');
-    const connId = sessionStorage.getItem('connPeerId');
-    if (!myId || !connId || typeof Peer === 'undefined') {
+    connPeerId = sessionStorage.getItem('connPeerId');
+    if (!myId || !connPeerId || typeof Peer === 'undefined') {
       modeSubEl.textContent = '🌐 联机信息丢失，请从大厅重新联机进入';
       btnModeStart.disabled = true;
       btnModeStart.textContent = '请返回大厅重新联机';
       return;
     }
     peer = new Peer(myId, PEER_OPTS); // 官方云 + ICE/TURN，与大厅同一配置
+    // connection 处理器在 peer open 之前就注册，避免客人先连进来时漏接
+    if (isHost) {
+      peer.on('connection', connection => {
+        conn = connection;
+        setupOnlineConnection();
+      });
+    }
     peer.on('open', () => {
-      if (isHost) {
-        peer.on('connection', connection => {
-          conn = connection;
-          setupOnlineConnection();
-        });
-      } else {
-        conn = peer.connect(connId, { reliable: true });
+      if (!isHost && !onlineConnected) {
+        conn = peer.connect(connPeerId, { reliable: true });
         setupOnlineConnection();
       }
     });
     peer.on('disconnected', () => { if (peer && !peer.destroyed) peer.reconnect(); });
     peer.on('error', err => {
       console.error('Peer error:', err);
+      if (err.type === 'peer-unavailable' && !isHost && !onlineConnected) {
+        // 房主 peer 可能还没上线，稍后重试连接而不是直接失败
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(() => {
+          if (onlineConnected || !peer || peer.destroyed) return;
+          conn = peer.connect(connPeerId, { reliable: true });
+          setupOnlineConnection();
+        }, 2000);
+        modeSubEl.textContent = '🌐 正在连接对方…';
+        return;
+      }
       if (!onlineConnected) {
         modeSubEl.textContent = '🌐 联机出错：' + err.message + '，请返回大厅重试';
       }
