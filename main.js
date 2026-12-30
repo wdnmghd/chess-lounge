@@ -338,7 +338,7 @@
       { urls: 'turns:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
       { urls: 'turn:0.peerjs.com:3478', username: 'peerjs', credential: 'peerjsp' }
     ] } };
-  var APP_VERSION = 'v20261231b'; // 与 index.html 版本标识、资源 ?v= 同步
+  var APP_VERSION = 'v20261231c'; // 与 index.html 版本标识、资源 ?v= 同步
   var PROBE_TIMEOUT = 8000;  // 好友探测超时：跨网建连慢，4 秒常误判离线
   var JOIN_TIMEOUT = 15000;  // 加入房间超时（含 TURN 中继建连）
   var profile = loadProfile(localStorage);
