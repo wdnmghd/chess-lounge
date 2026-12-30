@@ -304,7 +304,7 @@
   }
   function setSelfStatus(text, cls) {
     var el = $('selfStatus');
-    el.textContent = text;
+    el.textContent = '';
     el.className = 'presence-dot ' + (cls || 'unknown');
     $('selfStatusText').textContent = text;
   }
