@@ -1,7 +1,8 @@
 /* ===== Chess Lounge — 军棋 (Junqi / Land Battle Chess) =====
- * 正统暗棋：各自布阵、系统当裁判。
+ * 三种模式：默认（暗棋布阵）/ 混乱战斗（全盘随机背面、轮流翻棋）/
+ * 全面战斗（布阵后双方全部明示）。
  * 棋盘 12 行 x 5 列，双方各 6 行（蓝方在上 rows 0-5，红方在下 rows 6-11）。
- * 每方 25 子，行营留空。对方棋子背面显示，参战后才揭示身份。
+ * 每方 25 子。默认模式行营留空、对方棋子背面显示，参战后才揭示身份。
  */
 'use strict';
 
@@ -87,9 +88,13 @@ function makePiece(side, type) {
     rank: PIECE_DEFS[type].rank,
     knownTo: { red: side === 'red', blue: side === 'blue' },
     frozen: false, // 进入大本营后不能再移动
+    faceUp: false, // 全面战斗全明示；混乱战斗翻开后为 true
+    chaosMovable: false, // 混乱战斗中地雷/军旗翻开后可移动（但不能主动攻击）
+    noFreeze: false, // 混乱战斗不因进入大本营冻结
   };
 }
-const isMovable = p => p && p.type !== 'mine' && p.type !== 'flag' && !p.frozen;
+const isMovable = p => p && !p.frozen &&
+  (p.chaosMovable || (p.type !== 'mine' && p.type !== 'flag'));
 
 /* ---------- 布阵 ---------- */
 /* 校验某方布阵是否合法，返回错误信息或 null */
@@ -180,16 +185,66 @@ function placeSetup(board, side) {
   for (const { piece, r, c } of generateSetup(side)) board[r][c] = piece;
 }
 
+/* ---------- 模式初始化 ---------- */
+/* 全面战斗：双方全部明示 */
+function revealAll(board) {
+  for (let r = 0; r < 12; r++) for (let c = 0; c < 5; c++) {
+    const p = board[r][c];
+    if (!p) continue;
+    p.faceUp = true;
+    p.knownTo = { red: true, blue: true };
+  }
+  return board;
+}
+
+/* 混乱战斗：双方 50 子随机散布全盘（含行营/大本营），全部背面朝上，
+ * 留 10 个空格。地雷/军旗翻开后可移动（不能主动攻击），进入大本营不冻结，
+ * 避免随机位置把棋子卡死。行营内棋子仍不可被攻击（须先翻开/走出）。 */
+function generateChaosBoard() {
+  const board = emptyBoard();
+  const cells = [];
+  for (let r = 0; r < 12; r++) for (let c = 0; c < 5; c++) cells.push([r, c]);
+  for (let i = cells.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [cells[i], cells[j]] = [cells[j], cells[i]];
+  }
+  const pieces = [];
+  for (const side of ['red', 'blue']) {
+    for (const [type, def] of Object.entries(PIECE_DEFS)) {
+      for (let i = 0; i < def.count; i++) pieces.push(makePiece(side, type));
+    }
+  }
+  pieces.forEach((p, i) => {
+    p.faceUp = false;
+    p.knownTo = { red: false, blue: false };
+    p.chaosMovable = p.type === 'mine' || p.type === 'flag';
+    p.noFreeze = true;
+    const [r, c] = cells[i];
+    board[r][c] = p;
+  });
+  return board;
+}
+
 /* ---------- 走法生成 ---------- */
-/* 某棋子的所有可达点（含吃子点），board 为当前局面 */
-function pieceMoves(board, r, c) {
+/* 某棋子的所有可达点（含吃子点），board 为当前局面。
+ * opts.chaos：混乱战斗——可攻击未翻开的棋子（身份未知，可能误伤友军）；
+ * 地雷/军旗只能走到空格，不能主动攻击。 */
+function pieceMoves(board, r, c, opts) {
+  const chaos = !!(opts && opts.chaos);
   const p = board[r][c];
   if (!isMovable(p)) return [];
+  if (chaos && !p.faceUp) return []; // 未翻开的棋子不能移动
   const dests = new Map();
   const addDest = (nr, nc) => {
     const t = board[nr][nc];
-    if (t && t.side === p.side) return;
     if (t && isCamp(nr, nc)) return; // 行营中的棋子不可被攻击
+    if (t) {
+      if (chaos && (p.type === 'mine' || p.type === 'flag')) return;
+      if (t.faceUp || !chaos) {
+        if (t.side === p.side) return;
+      }
+      // 混乱模式下未翻开的棋子身份未知，一律可攻击
+    }
     dests.set(nr + ',' + nc, [nr, nc]);
   };
   // 公路一步
@@ -209,7 +264,7 @@ function pieceMoves(board, r, c) {
           visited.add(nr + ',' + nc);
           const t = board[nr][nc];
           if (!t) { addDest(nr, nc); queue.push([nr, nc]); }
-          else if (t.side !== p.side) addDest(nr, nc); // 可吃，不可穿过
+          else addDest(nr, nc); // 可吃（addDest 过滤友军），不可穿过
         }
       }
     } else {
@@ -221,7 +276,7 @@ function pieceMoves(board, r, c) {
           if (!inBoard(nr, nc) || !railEdge(cr, cc, nr, nc)) break;
           const t = board[nr][nc];
           if (!t) { addDest(nr, nc); cr = nr; cc = nc; }
-          else { if (t.side !== p.side) addDest(nr, nc); break; }
+          else { addDest(nr, nc); break; }
         }
       }
     }
@@ -379,20 +434,133 @@ function aiChooseMove(board, aiSide, difficulty, flagRevealed) {
   return scored[0].move;
 }
 
+/* ---------- 混乱战斗行动与 AI ---------- */
+/* 混乱模式合法行动：翻开任意未翻开棋子，或移动己方已翻开棋子 */
+function chaosActions(board, side) {
+  const actions = [];
+  for (let r = 0; r < 12; r++) for (let c = 0; c < 5; c++) {
+    const p = board[r][c];
+    if (!p) continue;
+    if (!p.faceUp) actions.push({ type: 'flip', at: [r, c] });
+    else if (p.side === side && isMovable(p)) {
+      for (const [nr, nc] of pieceMoves(board, r, c, { chaos: true })) {
+        actions.push({ type: 'move', from: [r, c], to: [nr, nc], piece: p, target: board[nr][nc] });
+      }
+    }
+  }
+  return actions;
+}
+
+/* 混乱 AI：只用公开信息——已翻开棋子的身份，以及未翻开棋子的
+ * 总体编制/双方剩余数量（由已翻开与阵亡情况可公开推算），不偷看单子身份。 */
+function aiChooseChaosAction(board, aiSide, difficulty) {
+  const actions = chaosActions(board, aiSide);
+  if (!actions.length) return null;
+  const enemySide = otherSide(aiSide);
+  // 未翻开棋子池（只用聚合编制与双方数量，不看位置对应关系）
+  const pool = []; // 未翻开棋子的聚合池（只用于期望估算）
+  let ownFlagPosChaos = null;
+  for (let r = 0; r < 12; r++) for (let c = 0; c < 5; c++) {
+    const p = board[r][c];
+    if (!p) continue;
+    if (!p.faceUp) pool.push(p);
+    if (p.faceUp && p.type === 'flag' && p.side === aiSide) ownFlagPosChaos = [r, c];
+  }
+  const dist = (a, b) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]);
+  const noiseAmp = difficulty === 'easy' ? 40 : difficulty === 'medium' ? 14 : 5;
+
+  const scored = actions.map(a => {
+    let score = (Math.random() * 2 - 1) * noiseAmp;
+    if (a.type === 'flip') {
+      // 翻棋基准分：开局主要靠翻棋；己方大子已翻开时更倾向进攻
+      score += 14;
+      return { action: a, score };
+    }
+    const myVal = PIECE_DEFS[a.piece.type].value;
+    if (isCamp(a.to[0], a.to[1])) score += 5;
+    if (a.target) {
+      if (a.target.faceUp) {
+        // 已知身份：精确判定（友军不会出现在这里，pieceMoves 已过滤）
+        const res = battle(a.piece, a.target);
+        if (res.flagCaptured) score += 1000;
+        if (res.defenderDies && !res.flagCaptured) score += PIECE_DEFS[a.target.type].value * 1.15;
+        if (res.attackerDies) score -= myVal * 1.15;
+        if (a.piece.type === 'engineer' && a.target.type === 'mine') score += 25;
+      } else if (pool.length) {
+        // 攻击未翻开棋子：按未翻开池的聚合期望（可能误伤友军）
+        let total = 0;
+        for (const t of pool) {
+          const res = battle(a.piece, t);
+          let v = 0;
+          if (res.flagCaptured) v += t.side === enemySide ? 500 : -500;
+          if (res.defenderDies && !res.flagCaptured) {
+            v += t.side === enemySide ? PIECE_DEFS[t.type].value : -PIECE_DEFS[t.type].value;
+          }
+          if (res.attackerDies) v -= myVal;
+          total += v;
+        }
+        score += (total / pool.length) * 1.1;
+        if (a.piece.rank >= 8) score -= 10; // 大子别乱撞暗子
+        if (a.piece.type === 'bomb') score -= 14;
+      }
+    }
+    // 落点威胁：旁边有已翻开的更强敌子/炸弹时扣分（行营除外）
+    if (difficulty !== 'easy' && !isCamp(a.to[0], a.to[1])) {
+      for (const [nr, nc] of roadNeighbors(a.to[0], a.to[1])) {
+        const p = board[nr][nc];
+        if (!p || !p.faceUp || p.side !== enemySide || !isMovable(p)) continue;
+        if (p.type === 'bomb' || p.rank > a.piece.rank) score -= myVal * 0.4;
+      }
+    }
+    // 护旗：己方军旗已翻开且敌子逼近时回防；军旗自己往行营躲
+    if (ownFlagPosChaos) {
+      if (a.piece.type === 'flag') {
+        if (isCamp(a.to[0], a.to[1])) score += 30;
+      } else {
+        let threat = false;
+        for (let r = 0; r < 12 && !threat; r++) for (let c = 0; c < 5; c++) {
+          const p = board[r][c];
+          if (p && p.faceUp && p.side === enemySide && isMovable(p) &&
+              dist([r, c], ownFlagPosChaos) <= 3) threat = true;
+        }
+        if (threat) score += (dist(a.from, ownFlagPosChaos) - dist(a.to, ownFlagPosChaos)) * 3;
+      }
+    }
+    // 朝已翻开的敌方军旗推进
+    for (let r = 0; r < 12; r++) for (let c = 0; c < 5; c++) {
+      const p = board[r][c];
+      if (p && p.faceUp && p.type === 'flag' && p.side === enemySide) {
+        score += (dist(a.from, [r, c]) - dist(a.to, [r, c])) * 4;
+      }
+    }
+    return { action: a, score };
+  });
+  scored.sort((x, y) => y.score - x.score);
+  if (difficulty === 'easy' && Math.random() < 0.3) {
+    return actions[Math.floor(Math.random() * actions.length)];
+  }
+  return scored[0].action;
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     PIECE_DEFS, isCamp, isHQ, isRail, railEdge, roadNeighbors, localRow,
     makePiece, isMovable, validateSetup, generateSetup, emptyBoard, placeSetup,
     pieceMoves, allMoves, battle, aiChooseMove,
+    revealAll, generateChaosBoard, chaosActions, aiChooseChaosAction,
   };
 }
 
 /* ---------- 界面与对局流程 ---------- */
 if (typeof document !== 'undefined') {
   const params = new URLSearchParams(location.search);
-  const mode = params.get('mode') === 'local' ? 'local' : 'ai';
-  const difficulty = ['easy', 'medium', 'hard'].includes(params.get('difficulty'))
+  // URL 参数作为模式选择界面的预选默认值
+  let mode = params.get('mode') === 'local' ? 'local' : 'ai'; // ai | local
+  let difficulty = ['easy', 'medium', 'hard'].includes(params.get('difficulty'))
     ? params.get('difficulty') : 'medium';
+  let gameMode = ['chaos', 'open'].includes(params.get('gameMode'))
+    ? params.get('gameMode') : 'default'; // default | chaos | open
+  const GAME_MODE_NAME = { default: '默认模式', chaos: '混乱战斗', open: '全面战斗' };
 
   const boardEl = document.getElementById('junqiBoard');
   const statusText = document.getElementById('statusText');
@@ -405,7 +573,7 @@ if (typeof document !== 'undefined') {
   const coverEl = document.getElementById('coverScreen');
 
   let board = emptyBoard();
-  let phase = 'setup';           // setup | play | over
+  let phase = 'select';          // select | setup | play | over
   let setupSide = 'red';         // 当前布阵方
   let turn = 'red';              // 红方先行
   let viewer = 'red';            // 当前视角（决定哪方棋子明示、棋盘朝向）
@@ -417,11 +585,44 @@ if (typeof document !== 'undefined') {
   let moveNo = 0;
   let busy = false;              // AI 行棋/交接遮挡期间锁定
 
-  placeSetup(board, 'red');
-  placeSetup(board, 'blue'); // AI 模式下蓝方即 AI 布阵；本地模式蓝方稍后重摆
-  if (mode === 'local') {
-    // 本地双人：蓝方布阵前会重新生成，当前先清空避免红方偷看
-    for (let r = 0; r < 6; r++) for (let c = 0; c < 5; c++) board[r][c] = null;
+  /* 选完模式点开始后初始化对局 */
+  function initGame() {
+    board = emptyBoard();
+    setupSide = 'red';
+    turn = 'red';
+    viewer = 'red';
+    selected = null; hints = []; lastMove = null;
+    flagRevealed = { red: false, blue: false };
+    halfMovesSinceCapture = 0;
+    moveNo = 0;
+    busy = false;
+    moveListEl.innerHTML = '';
+    document.getElementById('gameOverModal').classList.remove('show');
+
+    if (gameMode === 'chaos') {
+      board = generateChaosBoard();
+      phase = 'play';
+      setupPanel.style.display = 'none';
+      setStatus('混乱战斗 · 红方行动（翻棋或移动）', 'red');
+      logMove('混乱战斗开始：50 子随机散布，红方先行');
+      render();
+      return;
+    }
+    // 默认 / 全面战斗：布阵阶段
+    phase = 'setup';
+    setupPanel.style.display = '';
+    placeSetup(board, 'red');
+    if (mode === 'ai') {
+      placeSetup(board, 'blue'); // AI 已秘密布阵
+    }
+    // 本地双人：蓝方布阵前再生成，避免红方偷看
+    refreshSetupStatus();
+    if (mode === 'ai') {
+      const diffName = { easy: '简单', medium: '中等', hard: '困难' }[difficulty];
+      setupHint.textContent += '（' + GAME_MODE_NAME[gameMode] + ' · 人机' + diffName + '难度，AI 已秘密布阵）';
+    } else {
+      setupHint.textContent += '（' + GAME_MODE_NAME[gameMode] + ' · 本地双人）';
+    }
   }
 
   const coordName = (r, c) => 'ABCDE'[c] + (12 - r);
@@ -448,6 +649,8 @@ if (typeof document !== 'undefined') {
 
   function pieceVisible(p) {
     if (phase === 'over') return true;
+    if (p.faceUp) return true; // 全面战斗全明示；混乱战斗已翻开
+    if (gameMode === 'chaos') return false; // 未翻开谁都看不见
     if (p.side === viewer) return true;
     if (p.knownTo[viewer]) return true;
     if (p.type === 'flag' && flagRevealed[p.side]) return true;
@@ -486,9 +689,11 @@ if (typeof document !== 'undefined') {
       if (p) {
         const el = document.createElement('div');
         const visible = pieceVisible(p);
-        el.className = 'junqi-piece ' + p.side + (visible ? '' : ' back');
+        // 混乱战斗未翻开的棋子用中性背面，不泄露归属
+        el.className = 'junqi-piece ' +
+          (visible ? p.side : (gameMode === 'chaos' ? 'back neutral' : p.side + ' back'));
         el.textContent = visible ? PIECE_DEFS[p.type].name : '★';
-        if (visible && p.side !== viewer) {
+        if (visible && p.side !== viewer && gameMode === 'default') {
           const dot = document.createElement('span');
           dot.className = 'known-dot';
           dot.textContent = '●';
@@ -510,7 +715,7 @@ if (typeof document !== 'undefined') {
   }
 
   function onCellClick(r, c) {
-    if (busy || phase === 'over') return;
+    if (busy || phase === 'over' || phase === 'select') return;
     if (phase === 'setup') return onSetupClick(r, c);
     // 对局阶段
     if (mode === 'ai' && turn !== 'red') return;
@@ -521,13 +726,21 @@ if (typeof document !== 'undefined') {
       doMove(from, [r, c]);
       return;
     }
-    if (p && p.side === turn && isMovable(p)) {
+    // 混乱战斗：点未翻开的棋子即翻开（消耗一回合）
+    if (gameMode === 'chaos' && p && !p.faceUp) {
+      selected = null; hints = [];
+      doFlip(r, c);
+      return;
+    }
+    if (p && p.side === turn && isMovable(p) && (gameMode !== 'chaos' || p.faceUp)) {
       selected = [r, c];
-      hints = pieceMoves(board, r, c);
+      hints = pieceMoves(board, r, c, { chaos: gameMode === 'chaos' });
       if (!hints.length) toast('这枚棋子无路可走');
     } else {
       selected = null; hints = [];
-      if (p && p.side === turn && !isMovable(p)) {
+      if (p && p.side === turn && p.faceUp && !isMovable(p)) {
+        toast('进入大本营的棋子不能再移动');
+      } else if (p && p.side === turn && !p.faceUp && gameMode !== 'chaos' && !isMovable(p)) {
         toast(p.type === 'mine' ? '地雷不能移动' : p.type === 'flag' ? '军旗不能移动' : '进入大本营的棋子不能再移动');
       }
     }
@@ -608,8 +821,10 @@ if (typeof document !== 'undefined') {
     turn = 'red';
     viewer = 'red';
     setupPanel.style.display = 'none';
+    if (gameMode === 'open') revealAll(board); // 全面战斗：全部明示
     setStatus(mode === 'ai' ? '红方走棋（你）' : '红方走棋', 'red');
-    logMove('对局开始，红方先行');
+    logMove(GAME_MODE_NAME[gameMode] + '开始，红方先行' +
+      (gameMode === 'open' ? '（双方棋子全部翻开）' : ''));
     render();
     checkNoMoves();
   }
@@ -628,11 +843,79 @@ if (typeof document !== 'undefined') {
 
   function checkNoMoves() {
     if (phase !== 'play') return true;
-    if (allMoves(board, turn).length === 0) {
-      endGame(otherSide(turn), SIDE_NAME[turn] + '无子可动');
+    const hasAction = gameMode === 'chaos'
+      ? chaosActions(board, turn).length > 0
+      : allMoves(board, turn).length > 0;
+    if (!hasAction) {
+      endGame(otherSide(turn), SIDE_NAME[turn] + (gameMode === 'chaos' ? '无棋可翻、无子可动' : '无子可动'));
       return true;
     }
     return false;
+  }
+
+  /* 混乱战斗翻棋 */
+  function doFlip(r, c) {
+    const p = board[r][c];
+    if (!p || p.faceUp) return;
+    p.faceUp = true;
+    p.knownTo = { red: true, blue: true };
+    lastMove = { from: [r, c], to: [r, c] };
+    const msg = SIDE_NAME[turn] + '翻开 ' + coordName(r, c) + '：' +
+      SIDE_NAME[p.side] + PIECE_DEFS[p.type].name;
+    toast(msg);
+    logMove(msg);
+    advanceTurn(true); // 翻棋算进展，重置判和计数
+  }
+
+  /* 一回合结束：判和计数、换边、AI/本地交接 */
+  function advanceTurn(progressMade) {
+    halfMovesSinceCapture = progressMade ? 0 : halfMovesSinceCapture + 1;
+    if (halfMovesSinceCapture >= 140) {
+      render();
+      endGame(null, '连续 70 步无吃子，判和');
+      return;
+    }
+    turn = otherSide(turn);
+    render();
+    if (checkNoMoves()) return;
+
+    if (mode === 'ai') {
+      if (turn === 'blue') {
+        busy = true;
+        setStatus('蓝方' + (gameMode === 'chaos' ? '行动' : '走棋') + '（AI）', 'blue');
+        aiThinking.classList.add('show');
+        setTimeout(() => {
+          aiThinking.classList.remove('show');
+          busy = false;
+          setStatus('红方' + (gameMode === 'chaos' ? '行动（翻棋或移动）' : '走棋') + '（你）', 'red');
+          if (gameMode === 'chaos') {
+            const act = aiChooseChaosAction(board, 'blue', difficulty);
+            if (!act) { checkNoMoves(); return; }
+            if (act.type === 'flip') doFlip(act.at[0], act.at[1]);
+            else doMove(act.from, act.to);
+          } else {
+            const mv = aiChooseMove(board, 'blue', difficulty, flagRevealed);
+            if (!mv) { checkNoMoves(); return; }
+            doMove(mv.from, mv.to);
+          }
+        }, 650);
+      } else {
+        setStatus('红方' + (gameMode === 'chaos' ? '行动（翻棋或移动）' : '走棋') + '（你）', 'red');
+      }
+    } else if (gameMode === 'chaos') {
+      // 混乱战斗本地双人无需遮挡（未翻开的谁都看不见），视角固定
+      setStatus('混乱战斗 · ' + SIDE_NAME[turn] + '行动（翻棋或移动）', turn);
+      render();
+    } else {
+      // 本地双人：遮挡交接后切换视角
+      const next = turn;
+      showCover(SIDE_NAME[otherSide(next)] + '已走完',
+        '请把设备交给' + SIDE_NAME[next] + '。为避免偷看，棋盘将被遮挡。', () => {
+          viewer = next;
+          setStatus(SIDE_NAME[next] + '走棋', next);
+          render();
+        });
+    }
   }
 
   function doMove(from, to) {
@@ -645,10 +928,12 @@ if (typeof document !== 'undefined') {
     if (!defender) {
       board[tr][tc] = attacker;
       board[fr][fc] = null;
-      if (isHQ(tr, tc)) attacker.frozen = true;
+      if (isHQ(tr, tc) && !attacker.noFreeze) attacker.frozen = true;
       logMove(SIDE_NAME[attacker.side] + ' ' + coordName(fr, fc) + ' → ' + coordName(tr, tc));
     } else {
       captured = true;
+      defender.faceUp = true; // 参战即亮身份（混乱模式攻击暗子同理）
+      defender.knownTo = { red: true, blue: true };
       const res = battle(attacker, defender);
       const aName = SIDE_NAME[attacker.side] + PIECE_DEFS[attacker.type].name;
       const dName = SIDE_NAME[defender.side] + PIECE_DEFS[defender.type].name;
@@ -665,7 +950,7 @@ if (typeof document !== 'undefined') {
         msg = aName + ' 吃掉 ' + dName;
         board[tr][tc] = attacker;
         board[fr][fc] = null;
-        if (isHQ(tr, tc)) attacker.frozen = true;
+        if (isHQ(tr, tc) && !attacker.noFreeze) attacker.frozen = true;
         attacker.knownTo[defender.side] = true; // 存活的参战棋子身份暴露
       } else {
         msg = aName + ' 撞上 ' + dName + '，进攻方阵亡';
@@ -684,48 +969,13 @@ if (typeof document !== 'undefined') {
       logMove(msg);
       if (res.flagCaptured) {
         render();
-        endGame(attacker.side, aName + '扛走军旗');
+        // 混乱模式可能误伤友军军旗，胜者为军旗对方
+        endGame(otherSide(defender.side), aName + '扛走' + dName);
         return;
       }
     }
 
-    halfMovesSinceCapture = captured ? 0 : halfMovesSinceCapture + 1;
-    if (halfMovesSinceCapture >= 140) {
-      render();
-      endGame(null, '连续 70 步无吃子，判和');
-      return;
-    }
-
-    turn = otherSide(turn);
-    render();
-    if (checkNoMoves()) return;
-
-    if (mode === 'ai') {
-      if (turn === 'blue') {
-        busy = true;
-        setStatus('蓝方走棋（AI）', 'blue');
-        aiThinking.classList.add('show');
-        setTimeout(() => {
-          const mv = aiChooseMove(board, 'blue', difficulty, flagRevealed);
-          aiThinking.classList.remove('show');
-          busy = false;
-          if (!mv) { checkNoMoves(); return; }
-          setStatus('红方走棋（你）', 'red');
-          doMove(mv.from, mv.to);
-        }, 650);
-      } else {
-        setStatus('红方走棋（你）', 'red');
-      }
-    } else {
-      // 本地双人：遮挡交接后切换视角
-      const next = turn;
-      showCover(SIDE_NAME[otherSide(next)] + '已走完',
-        '请把设备交给' + SIDE_NAME[next] + '。为避免偷看，棋盘将被遮挡。', () => {
-          viewer = next;
-          setStatus(SIDE_NAME[next] + '走棋', next);
-          render();
-        });
-    }
+    advanceTurn(captured);
   }
 
   document.getElementById('btnResign').addEventListener('click', () => {
@@ -733,11 +983,40 @@ if (typeof document !== 'undefined') {
     if (mode === 'ai') endGame('blue', '红方认输');
     else endGame(otherSide(turn), SIDE_NAME[turn] + '认输');
   });
-  document.getElementById('btnReset').addEventListener('click', () => location.reload());
+  document.getElementById('btnReset').addEventListener('click', () => {
+    // 回到模式选择，可换模式再开一局
+    phase = 'select';
+    busy = false;
+    aiThinking.classList.remove('show');
+    document.getElementById('gameOverModal').classList.remove('show');
+    modeSelectEl.classList.remove('hidden');
+    setStatus('选择模式', 'red');
+  });
 
-  refreshSetupStatus();
-  if (mode === 'ai') {
-    const diffName = { easy: '简单', medium: '中等', hard: '困难' }[difficulty];
-    setupHint.textContent += '（人机模式 · ' + diffName + '难度，AI 已秘密布阵）';
+  /* ---------- 模式选择界面 ---------- */
+  const modeSelectEl = document.getElementById('modeSelect');
+  function syncModeSelect() {
+    document.querySelectorAll('.mode-card').forEach(card =>
+      card.classList.toggle('selected', card.dataset.gamemode === gameMode));
+    document.querySelectorAll('[data-opponent]').forEach(chip =>
+      chip.classList.toggle('selected', chip.dataset.opponent === mode));
+    document.querySelectorAll('[data-difficulty]').forEach(chip => {
+      chip.classList.toggle('selected', chip.dataset.difficulty === difficulty);
+      chip.disabled = mode !== 'ai';
+    });
   }
+  document.querySelectorAll('.mode-card').forEach(card =>
+    card.addEventListener('click', () => { gameMode = card.dataset.gamemode; syncModeSelect(); }));
+  document.querySelectorAll('[data-opponent]').forEach(chip =>
+    chip.addEventListener('click', () => { mode = chip.dataset.opponent; syncModeSelect(); }));
+  document.querySelectorAll('[data-difficulty]').forEach(chip =>
+    chip.addEventListener('click', () => { difficulty = chip.dataset.difficulty; syncModeSelect(); }));
+  document.getElementById('btnModeStart').addEventListener('click', () => {
+    modeSelectEl.classList.add('hidden');
+    initGame();
+  });
+
+  syncModeSelect();
+  setStatus('选择模式', 'red');
+  render(); // 选择界面下垫空棋盘
 }

@@ -32,6 +32,7 @@
     .junqi-piece.blue { background: linear-gradient(150deg, #4f6fc9, #324a8c); color: #eaf0ff; }
     .junqi-piece.back.red { background: repeating-linear-gradient(45deg, #8c3a3a, #8c3a3a 6px, #7a3030 6px, #7a3030 12px); color: rgba(255,235,220,0.75); }
     .junqi-piece.back.blue { background: repeating-linear-gradient(45deg, #3a4f8c, #3a4f8c 6px, #303f7a 6px, #303f7a 12px); color: rgba(225,235,255,0.75); }
+    .junqi-piece.back.neutral { background: repeating-linear-gradient(45deg, #5a5348, #5a5348 6px, #4a443a 6px, #4a443a 12px); color: rgba(240,235,220,0.8); }
     .junqi-piece .known-dot { position: absolute; top: 2px; right: 4px; font-size: 0.5rem; color: #ffd98a; }
     .junqi-toast { position: fixed; left: 50%; top: 18%; transform: translateX(-50%) translateY(-8px); background: rgba(24,24,34,0.94); border: 1px solid var(--accent); color: var(--text-primary); padding: 12px 22px; border-radius: 12px; font-size: 0.95rem; font-weight: 600; z-index: 120; opacity: 0; pointer-events: none; transition: all 0.25s; max-width: 90vw; text-align: center; }
     .junqi-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
@@ -42,6 +43,25 @@
     .setup-hint { font-size: 0.8rem; color: var(--text-secondary); line-height: 1.7; margin-bottom: 12px; }
     .rules-box { font-size: 0.78rem; color: var(--text-secondary); line-height: 1.8; margin-top: 14px; }
     .rules-box summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+    .mode-select { position: fixed; inset: 0; z-index: 115; display: flex; align-items: center; justify-content: center; background: rgba(16,16,24,0.96); padding: 20px; overflow-y: auto; }
+    .mode-select.hidden { display: none; }
+    .mode-select-box { max-width: 640px; width: 100%; text-align: center; }
+    .mode-select-box h2 { font-size: 1.5rem; margin-bottom: 6px; }
+    .mode-select-box .mode-sub { color: var(--text-secondary); margin-bottom: 20px; font-size: 0.9rem; }
+    .mode-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 18px; }
+    .mode-card { background: var(--bg-card, #23232f); border: 2px solid rgba(255,255,255,0.12); border-radius: 12px; padding: 16px 12px; cursor: pointer; text-align: left; color: var(--text-primary); transition: border-color 0.15s, transform 0.15s; }
+    .mode-card:hover { transform: translateY(-2px); }
+    .mode-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .mode-card .mode-icon { font-size: 1.6rem; display: block; margin-bottom: 8px; }
+    .mode-card .mode-name { font-weight: 700; font-size: 1.02rem; display: block; margin-bottom: 6px; }
+    .mode-card .mode-desc { font-size: 0.78rem; color: var(--text-secondary); line-height: 1.65; display: block; }
+    .mode-row { display: flex; gap: 10px; justify-content: center; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
+    .mode-row .mode-label { color: var(--text-secondary); font-size: 0.85rem; }
+    .mode-chip { background: transparent; border: 1px solid rgba(255,255,255,0.25); color: var(--text-primary); border-radius: 999px; padding: 6px 16px; cursor: pointer; font-size: 0.88rem; }
+    .mode-chip.selected { background: var(--accent); border-color: var(--accent); color: var(--bg-deep, #14141c); font-weight: 600; }
+    .mode-chip:disabled { opacity: 0.35; cursor: default; }
+    #btnModeStart { font-size: 1.05rem; padding: 12px 44px; margin-top: 6px; }
+    @media (max-width: 640px) { .mode-cards { grid-template-columns: 1fr; } }
     @media (max-width: 768px) { .junqi-wrap { padding: 8px; } .junqi-divider { left: 8px; right: 8px; } }
   </style>
 </head>
@@ -98,8 +118,48 @@
           <summary>规则速览</summary>
           <p>大吃小：司令&gt;军长&gt;师长&gt;旅长&gt;团长&gt;营长&gt;连长&gt;排长&gt;工兵，同级同归于尽。炸弹碰谁都同归于尽；地雷不能动，只有工兵能挖、炸弹能炸；军旗被扛即负，司令阵亡会亮出军旗。</p>
           <p>公路走一格，行营可斜走且里面的棋子不可被攻击；铁路上可直行任意格，工兵可在铁路上拐弯。山界只有左、中、右三列可通过。进入大本营的棋子不能再移动。</p>
+          <p><b>混乱战斗</b>：50 子随机散布全盘（含行营/大本营）全部扣着，轮流翻开任意一枚（翻开后归其颜色方），或移动己方已翻开的棋子；可攻击未翻开的棋子，但可能误伤友军。地雷/军旗翻开后可移动（不能主动攻击），进入大本营不冻结。夺旗或对方无行动可走判胜，连续 70 步无吃子判和。</p>
+          <p><b>全面战斗</b>：布阵同默认模式，开局后双方全部明示。</p>
         </details>
       </aside>
+    </div>
+  </div>
+
+  <!-- 模式选择（进入对局前） -->
+  <div class="mode-select" id="modeSelect">
+    <div class="mode-select-box">
+      <h2>⚔️ 军棋 · 选择模式</h2>
+      <p class="mode-sub">选好模式和对手，点开始进入对局</p>
+      <div class="mode-cards">
+        <button class="mode-card" data-gamemode="default">
+          <span class="mode-icon">🎖️</span>
+          <span class="mode-name">默认模式</span>
+          <span class="mode-desc">暗棋布阵：各自排兵布阵，对方棋子扣着打，参战才亮身份。经典军棋玩法。</span>
+        </button>
+        <button class="mode-card" data-gamemode="chaos">
+          <span class="mode-icon">🌀</span>
+          <span class="mode-name">混乱战斗</span>
+          <span class="mode-desc">双方 50 枚棋子随机散布全盘、全部扣着。轮流翻开任意棋子，或移动已翻开的己方棋子吃子——攻击暗子可能误伤友军！</span>
+        </button>
+        <button class="mode-card" data-gamemode="open">
+          <span class="mode-icon">🔥</span>
+          <span class="mode-name">全面战斗</span>
+          <span class="mode-desc">照常布阵，但开局后双方棋子全部翻开、身份公开，纯拼计算与走位。</span>
+        </button>
+      </div>
+      <div class="mode-row">
+        <span class="mode-label">对手：</span>
+        <button class="mode-chip" data-opponent="ai">🤖 人机</button>
+        <button class="mode-chip" data-opponent="local">👥 本地双人</button>
+      </div>
+      <div class="mode-row" id="difficultyRow">
+        <span class="mode-label">AI 难度：</span>
+        <button class="mode-chip" data-difficulty="easy">🌱 简单</button>
+        <button class="mode-chip" data-difficulty="medium">⚡ 中等</button>
+        <button class="mode-chip" data-difficulty="hard">🔥 困难</button>
+      </div>
+      <button class="btn-primary" id="btnModeStart">开始对局</button>
+      <p style="margin-top:14px"><a href="index.html" style="color:var(--text-secondary);font-size:0.85rem">← 返回大厅</a></p>
     </div>
   </div>
 
