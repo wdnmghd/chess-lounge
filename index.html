@@ -18,6 +18,7 @@
       </div>
       <div class="nav-links">
         <a href="#" class="nav-link active" data-view="lobby">大厅</a>
+        <a href="#" class="nav-link" data-view="friends">好友</a>
         <a href="#" class="nav-link" data-view="about">关于</a>
       </div>
     </nav>
@@ -27,6 +28,43 @@
       <section class="hero">
         <h1 class="hero-title">棋艺 Lounge</h1>
         <p class="hero-subtitle">经典棋类游戏集合 — 人机对战 · 本地双人对弈 · P2P 联机</p>
+      </section>
+
+      <!-- 好友系统 -->
+      <section class="social-section" id="social-section">
+        <div class="social-card profile-card">
+          <h3 class="social-title">我的账号</h3>
+          <div class="profile-row">
+            <span class="presence-dot unknown" id="selfStatus"></span>
+            <span class="self-status-text" id="selfStatusText">正在上线…</span>
+            <button class="mini-btn hidden" id="btnReconnect">重新上线</button>
+          </div>
+          <div class="profile-row">
+            <label class="social-label" for="myNickname">昵称</label>
+            <input type="text" id="myNickname" class="social-input" maxlength="16" placeholder="你的昵称">
+            <button class="mini-btn" id="btnSaveNickname">保存</button>
+          </div>
+          <div class="profile-row">
+            <label class="social-label">我的ID</label>
+            <code class="my-id" id="myUserId">--------</code>
+            <button class="mini-btn accent" id="btnCopyMyId">复制ID码</button>
+            <button class="mini-btn danger" id="btnRegenId">换新ID</button>
+          </div>
+          <p class="social-hint">把 ID 码发给朋友，对方添加后就能邀请你。ID 存在本机浏览器，换设备/清缓存会变。</p>
+        </div>
+
+        <div class="social-card friends-card">
+          <h3 class="social-title">好友列表
+            <button class="mini-btn" id="btnRefreshPresence">刷新在线状态</button>
+          </h3>
+          <div class="profile-row">
+            <input type="text" id="friendIdInput" class="social-input" maxlength="8" placeholder="输入好友ID码（8位）" style="text-transform:uppercase">
+            <input type="text" id="friendRemarkInput" class="social-input" maxlength="16" placeholder="备注（可选）">
+            <button class="mini-btn accent" id="btnAddFriend">添加好友</button>
+          </div>
+          <div id="friendList"></div>
+          <p class="social-hint">创建房间后，好友旁会出现“邀请进房”；好友需打开大厅在线才能收到邀请。</p>
+        </div>
       </section>
 
       <section class="games-grid">
@@ -106,6 +144,7 @@
             <div class="game-card-modes">
               <button class="mode-btn" data-mode="ai">人机</button>
               <button class="mode-btn" data-mode="local">本地双人</button>
+              <button class="mode-btn" data-mode="online">联机</button>
             </div>
           </div>
         </article>
@@ -131,40 +170,94 @@
       </section>
     </main>
 
-    <!-- 联机模态框 -->
-    <div class="modal" id="online-modal">
+    <!-- 房间模态框：创建/加入房间、全员准备开始 -->
+    <div class="modal" id="room-modal">
       <div class="modal-backdrop"></div>
-      <div class="modal-content">
-        <button class="modal-close">&times;</button>
-        <h3 class="modal-title">P2P 联机对战</h3>
+      <div class="modal-content room-modal-content">
+        <button class="modal-close" id="room-close">&times;</button>
+        <h3 class="modal-title">联机房间</h3>
         <div class="modal-body">
-          <div class="online-step" id="step-create">
-            <p class="online-desc">选择联机方式</p>
-            <div style="display:flex;gap:12px;justify-content:center;margin-top:8px;">
-              <button class="btn-primary" id="btn-create-room">创建房间</button>
-              <button class="btn-primary" id="btn-show-join" style="background:transparent;border:1px solid var(--accent);color:var(--accent);">加入房间</button>
+          <div class="online-step" id="room-step-choose">
+            <p class="online-desc">创建房间邀请朋友，或输入房间码加入</p>
+            <div class="room-form-row">
+              <label class="social-label" for="roomGameSelect">游戏</label>
+              <select id="roomGameSelect" class="social-input">
+                <option value="junqi">军棋</option>
+                <option value="xiangqi">中国象棋</option>
+                <option value="chess">国际象棋</option>
+              </select>
+            </div>
+            <div class="room-form-row" id="junqiModeRow">
+              <label class="social-label" for="junqiModeSelect">军棋模式</label>
+              <select id="junqiModeSelect" class="social-input">
+                <option value="default">默认模式（暗棋布阵）</option>
+                <option value="chaos">混乱战斗（随机翻棋）</option>
+                <option value="open">全面战斗（明牌）</option>
+              </select>
+            </div>
+            <button class="btn-primary room-big-btn" id="btnCreateRoom">创建房间</button>
+            <div class="room-divider">或</div>
+            <div class="room-form-row">
+              <input type="text" class="code-input" id="roomCodeInput" maxlength="6" placeholder="输入6位房间码" style="text-transform:uppercase">
+              <button class="btn-primary" id="btnJoinRoom">加入房间</button>
             </div>
           </div>
-          <div class="online-step hidden" id="step-wait">
-            <p class="online-desc">你的连接码：</p>
+
+          <div class="online-step hidden" id="room-step-lobby">
+            <p class="online-desc"><span id="roomGameText">军棋</span></p>
             <div class="code-box">
-              <code id="my-peer-id">---</code>
-              <button class="btn-copy" id="btn-copy-id">复制</button>
+              <span class="room-code-label">房间码</span>
+              <code id="roomCodeText">------</code>
+              <button class="btn-copy" id="btnCopyRoomCode">复制</button>
             </div>
-            <p class="online-hint">等待对方连接...</p>
-          </div>
-          <div class="online-step hidden" id="step-join">
-            <p class="online-desc">输入朋友的连接码加入房间</p>
-            <input type="text" class="code-input" id="peer-id-input" placeholder="粘贴连接码">
-            <button class="btn-primary" id="btn-join-room">加入</button>
-          </div>
-          <div class="online-step hidden" id="step-connected">
-            <p class="online-desc success">✓ 连接成功！</p>
-            <p class="online-hint">正在进入游戏...</p>
+            <div id="roomGameChange" class="hidden">
+              <div class="room-form-row">
+                <label class="social-label" for="roomGameSelect2">游戏</label>
+                <select id="roomGameSelect2" class="social-input">
+                  <option value="junqi">军棋</option>
+                  <option value="xiangqi">中国象棋</option>
+                  <option value="chess">国际象棋</option>
+                </select>
+              </div>
+              <div class="room-form-row" id="junqiModeRow2">
+                <label class="social-label" for="junqiModeSelect2">军棋模式</label>
+                <select id="junqiModeSelect2" class="social-input">
+                  <option value="default">默认模式（暗棋布阵）</option>
+                  <option value="chaos">混乱战斗（随机翻棋）</option>
+                  <option value="open">全面战斗（明牌）</option>
+                </select>
+              </div>
+            </div>
+            <div id="roomMemberList"></div>
+            <div id="roomInviteList"></div>
+            <p class="online-hint" id="roomHint"></p>
+            <div class="room-actions">
+              <button class="btn-primary" id="btnReady">准备</button>
+              <button class="btn-primary" id="btnStartGame" disabled>开始游戏</button>
+              <button class="btn-primary btn-ghost" id="btnLeaveRoom">离开房间</button>
+            </div>
+            <p class="social-hint">房主可在上方好友列表点“邀请进房”，或把房间码发给朋友。全员准备后房主才能开始。</p>
           </div>
         </div>
       </div>
     </div>
+
+    <!-- 好友邀请弹窗 -->
+    <div class="modal" id="invite-modal">
+      <div class="modal-backdrop"></div>
+      <div class="modal-content">
+        <h3 class="modal-title">好友邀请</h3>
+        <div class="modal-body">
+          <p class="online-desc" id="inviteText"></p>
+          <div class="room-actions">
+            <button class="btn-primary" id="btnAcceptInvite">接受并加入</button>
+            <button class="btn-primary btn-ghost" id="btnDeclineInvite">拒绝</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="lobby-toast" id="lobbyToast"></div>
 
     <!-- 难度选择模态框 -->
     <div class="modal" id="difficulty-modal">

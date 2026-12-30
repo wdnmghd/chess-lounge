@@ -1262,3 +1262,112 @@ html, body {
   position: relative;
   z-index: 1;
 }
+
+/* ===== 好友系统 + 房间系统 ===== */
+.hidden { display: none !important; }
+.social-section {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr;
+  gap: 20px;
+  max-width: 1100px;
+  margin: 0 auto 36px;
+  padding: 0 24px;
+}
+.social-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 20px 22px;
+}
+.social-title {
+  font-size: 1rem;
+  margin-bottom: 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.social-label { color: var(--text-secondary); font-size: 0.85rem; min-width: 52px; }
+.social-input {
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text-primary);
+  padding: 8px 10px;
+  font-size: 0.9rem;
+  min-width: 0;
+  flex: 1;
+}
+.social-input:focus { outline: none; border-color: var(--accent); }
+.social-hint { color: var(--text-muted); font-size: 0.78rem; margin-top: 12px; line-height: 1.5; }
+.social-empty { color: var(--text-muted); font-size: 0.88rem; padding: 10px 0; }
+.profile-row { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+.my-id {
+  background: var(--bg-deep);
+  color: var(--accent);
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-size: 1.05rem;
+  letter-spacing: 2px;
+  font-weight: 700;
+}
+.self-status-text { color: var(--text-secondary); font-size: 0.85rem; flex: 1; }
+.presence-dot {
+  width: 10px; height: 10px; border-radius: 50%;
+  background: var(--text-muted); flex-shrink: 0; display: inline-block;
+}
+.presence-dot.online { background: var(--success); box-shadow: 0 0 6px var(--success); }
+.presence-dot.offline { background: var(--danger); }
+.presence-dot.unknown { background: var(--text-muted); }
+.mini-btn {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  border-radius: 8px;
+  padding: 7px 12px;
+  font-size: 0.82rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mini-btn:hover { border-color: var(--accent); }
+.mini-btn.accent { background: var(--accent); color: var(--bg-deep); border-color: var(--accent); font-weight: 600; }
+.mini-btn.danger { color: var(--danger); }
+.friend-row, .member-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 4px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.friend-name, .member-name { font-weight: 600; }
+.friend-id { color: var(--text-muted); font-size: 0.8rem; flex: 1; }
+.member-row.empty { color: var(--text-muted); font-size: 0.88rem; }
+.member-tag {
+  background: var(--accent); color: var(--bg-deep);
+  font-size: 0.72rem; font-weight: 700;
+  padding: 2px 8px; border-radius: 99px;
+}
+.member-ready { margin-left: auto; font-size: 0.85rem; }
+.member-ready.yes { color: var(--success); }
+.member-ready.no { color: var(--text-muted); }
+.room-modal-content { max-width: 480px; width: calc(100vw - 32px); }
+.room-form-row { display: flex; align-items: center; gap: 10px; margin: 12px 0; }
+.room-big-btn { width: 100%; margin-top: 8px; }
+.room-divider { text-align: center; color: var(--text-muted); margin: 16px 0 4px; font-size: 0.85rem; }
+.room-code-label { color: var(--text-secondary); font-size: 0.85rem; }
+.room-actions { display: flex; gap: 10px; justify-content: center; margin-top: 16px; flex-wrap: wrap; }
+.btn-ghost { background: transparent; border: 1px solid var(--accent); color: var(--accent); }
+.btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }
+.lobby-toast {
+  position: fixed; left: 50%; bottom: 28px;
+  transform: translateX(-50%) translateY(20px);
+  background: var(--bg-elevated); color: var(--text-primary);
+  border: 1px solid var(--accent);
+  padding: 12px 20px; border-radius: 12px;
+  font-size: 0.9rem; opacity: 0; pointer-events: none;
+  transition: all 0.25s; z-index: 200; max-width: calc(100vw - 32px);
+  text-align: center;
+}
+.lobby-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+@media (max-width: 760px) {
+  .social-section { grid-template-columns: 1fr; padding: 0 16px; }
+  .nav { padding: 16px 20px; }
+}

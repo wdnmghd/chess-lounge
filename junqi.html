@@ -120,6 +120,7 @@
           <p>公路走一格，行营可斜走且里面的棋子不可被攻击；铁路上可直行任意格，工兵可在铁路上拐弯。山界只有左、中、右三列可通过。进入大本营的棋子不能再移动。</p>
           <p><b>混乱战斗</b>：50 子随机散布全盘（含行营/大本营）全部扣着，轮流翻开任意一枚（翻开后归其颜色方），或移动己方已翻开的棋子；可攻击未翻开的棋子，但可能误伤友军。地雷/军旗翻开后可移动（不能主动攻击），进入大本营不冻结。夺旗或对方无行动可走判胜，连续 70 步无吃子判和。</p>
           <p><b>全面战斗</b>：布阵同默认模式，开局后双方全部明示。</p>
+          <p><b>联机</b>：大厅点军棋“联机”，一人创建房间把连接码发给朋友，另一人输入连接码加入。房主（红方）选择模式并开始，客人（蓝方）等待即可；默认/全面模式各自布阵，双方都点“完成布阵”后开局，红方先行。</p>
         </details>
       </aside>
     </div>
@@ -129,7 +130,7 @@
   <div class="mode-select" id="modeSelect">
     <div class="mode-select-box">
       <h2>⚔️ 军棋 · 选择模式</h2>
-      <p class="mode-sub">选好模式和对手，点开始进入对局</p>
+      <p class="mode-sub" id="modeSub">选好模式和对手，点开始进入对局</p>
       <div class="mode-cards">
         <button class="mode-card" data-gamemode="default">
           <span class="mode-icon">🎖️</span>
@@ -151,6 +152,7 @@
         <span class="mode-label">对手：</span>
         <button class="mode-chip" data-opponent="ai">🤖 人机</button>
         <button class="mode-chip" data-opponent="local">👥 本地双人</button>
+        <button class="mode-chip" data-opponent="online">🌐 联机</button>
       </div>
       <div class="mode-row" id="difficultyRow">
         <span class="mode-label">AI 难度：</span>
@@ -179,11 +181,12 @@
     <div class="gameover-box">
       <div class="gameover-title" id="gameOverTitle">对局结束</div>
       <div class="gameover-reason" id="gameOverReason"></div>
-      <button class="btn-primary" onclick="location.reload()">再来一局</button>
+      <button class="btn-primary" id="btnRematch">再来一局</button>
       <button class="btn-primary" style="background:transparent;border:1px solid var(--accent);color:var(--accent);margin-left:8px" onclick="location.href='index.html'">返回大厅</button>
     </div>
   </div>
 
+  <script src="https://unpkg.com/peerjs@1.4.7/dist/peerjs.min.js"></script>
   <script src="junqi-game.js"></script>
 </body>
 </html>

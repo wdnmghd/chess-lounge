@@ -1,178 +1,920 @@
-/* ===== Chess Lounge — Lobby & Network ===== */
+/* ===== Chess Lounge — 大厅：好友系统 + 房间系统（纯前端 P2P，无服务器） =====
+ *
+ * 架构说明：
+ * - 用户 ID 码：8 位短码存 localStorage，PeerJS 注册为 chesslounge-user-<ID>，
+ *   好友凭 ID 码即可找到人（在线探测 / 发邀请）。
+ * - 房间：房主另开一个 Peer 注册为 chesslounge-room-<6位房间码>，客人凭房间码
+ *   连接进来；房主是房间状态权威，广播成员列表与准备状态。
+ * - 开始游戏：双方跳转对应游戏页，沿用现有联机握手约定
+ *   （sessionStorage: peerId / connPeerId / isHost，URL: ?mode=online&host=...），
+ *   peerId 即各自的用户 Peer ID。
+ * - 无后端限制：好友列表/昵称/ID 只存本机浏览器；换设备或清缓存会换新 ID；
+ *   对方不在线（没打开大厅）时无法收到邀请，只能复制房间码手动发给对方。
+ */
+(function () {
+  'use strict';
 
-const modal = document.getElementById('online-modal');
-const stepCreate = document.getElementById('step-create');
-const stepWait = document.getElementById('step-wait');
-const stepJoin = document.getElementById('step-join');
-const stepConnected = document.getElementById('step-connected');
-const myPeerIdEl = document.getElementById('my-peer-id');
-const peerIdInput = document.getElementById('peer-id-input');
+  /* ================= 核心逻辑（纯函数，可独立测试） ================= */
+  var USER_PREFIX = 'chesslounge-user-';
+  var ROOM_PREFIX = 'chesslounge-room-';
+  var CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // 去掉易混淆字符 0/O/1/I/L
+  var USER_ID_LEN = 8;
+  var ROOM_CODE_LEN = 6;
+  var ROOM_MAX = 2; // 当前游戏均为双人；结构预留多人扩展
+  var GAMES = {
+    chess: '国际象棋',
+    xiangqi: '中国象棋',
+    junqi: '军棋'
+  };
+  var JUNQI_MODES = { default: '默认模式', chaos: '混乱战斗', open: '全面战斗' };
+  var PROFILE_KEY = 'chesslounge.profile.v1';
+  var FRIENDS_KEY = 'chesslounge.friends.v1';
 
-let peer = null;
-let conn = null;
-let currentGame = null;
-let currentMode = null;
+  function generateCode(len, rng) {
+    var rand = rng || Math.random;
+    var out = '';
+    for (var i = 0; i < len; i++) {
+      out += CODE_ALPHABET[Math.floor(rand() * CODE_ALPHABET.length) % CODE_ALPHABET.length];
+    }
+    return out;
+  }
+  function normalizeCode(s) {
+    return String(s == null ? '' : s).trim().toUpperCase().replace(/[\s-]/g, '');
+  }
+  function isValidUserId(s) {
+    s = normalizeCode(s);
+    if (s.length !== USER_ID_LEN) return false;
+    for (var i = 0; i < s.length; i++) if (CODE_ALPHABET.indexOf(s[i]) < 0) return false;
+    return true;
+  }
+  function isValidRoomCode(s) {
+    s = normalizeCode(s);
+    if (s.length !== ROOM_CODE_LEN) return false;
+    for (var i = 0; i < s.length; i++) if (CODE_ALPHABET.indexOf(s[i]) < 0) return false;
+    return true;
+  }
+  function userPeerId(userId) { return USER_PREFIX + normalizeCode(userId); }
+  function roomPeerId(code) { return ROOM_PREFIX + normalizeCode(code); }
+  function cleanNickname(s, fallback) {
+    s = String(s == null ? '' : s).trim().slice(0, 16);
+    return s || fallback || '棋手';
+  }
 
-/* ===== Modal Helpers ===== */
-function showModal() {
-  modal.classList.add('show');
-  resetModal();
-}
+  /* ---- 个人资料（ID + 昵称）持久化 ---- */
+  function loadProfile(storage, rng) {
+    var raw = null;
+    try { raw = storage.getItem(PROFILE_KEY); } catch (e) { /* ignore */ }
+    if (raw) {
+      try {
+        var p = JSON.parse(raw);
+        if (p && isValidUserId(p.id)) {
+          return { id: normalizeCode(p.id), nickname: cleanNickname(p.nickname, '棋手' + normalizeCode(p.id).slice(-4)) };
+        }
+      } catch (e) { /* 损坏则重新生成 */ }
+    }
+    var id = generateCode(USER_ID_LEN, rng);
+    var profile = { id: id, nickname: '棋手' + id.slice(-4) };
+    saveProfile(storage, profile);
+    return profile;
+  }
+  function saveProfile(storage, profile) {
+    try { storage.setItem(PROFILE_KEY, JSON.stringify(profile)); } catch (e) { /* ignore */ }
+  }
 
-function hideModal() {
-  modal.classList.remove('show');
-  if (conn) { conn.close(); conn = null; }
-  if (peer) { peer.destroy(); peer = null; }
-}
+  /* ---- 好友列表持久化 ---- */
+  function loadFriends(storage) {
+    try {
+      var arr = JSON.parse(storage.getItem(FRIENDS_KEY) || '[]');
+      if (!Array.isArray(arr)) return [];
+      return arr.filter(function (f) { return f && isValidUserId(f.id); })
+        .map(function (f) { return { id: normalizeCode(f.id), remark: String(f.remark || '').slice(0, 16) }; });
+    } catch (e) { return []; }
+  }
+  function saveFriends(storage, friends) {
+    try { storage.setItem(FRIENDS_KEY, JSON.stringify(friends)); } catch (e) { /* ignore */ }
+  }
+  function addFriend(friends, myId, friendId, remark) {
+    var id = normalizeCode(friendId);
+    if (!isValidUserId(id)) return { ok: false, error: 'ID 码格式不对，应为 8 位字母数字' };
+    if (id === normalizeCode(myId)) return { ok: false, error: '不能添加自己为好友' };
+    if (friends.some(function (f) { return f.id === id; })) return { ok: false, error: '这位好友已经在列表里了' };
+    var next = friends.concat([{ id: id, remark: String(remark || '').trim().slice(0, 16) }]);
+    return { ok: true, friends: next };
+  }
+  function removeFriend(friends, friendId) {
+    var id = normalizeCode(friendId);
+    return friends.filter(function (f) { return f.id !== id; });
+  }
 
-function resetModal() {
-  stepCreate.classList.remove('hidden');
-  stepWait.classList.add('hidden');
-  stepJoin.classList.add('hidden');
-  stepConnected.classList.add('hidden');
-  peerIdInput.value = '';
-}
+  /* ---- 房间状态（房主权威） ---- */
+  function RoomState(code, game, junqiMode, host) {
+    this.code = normalizeCode(code);
+    this.game = GAMES[game] ? game : 'junqi';
+    this.junqiMode = JUNQI_MODES[junqiMode] ? junqiMode : 'default';
+    this.maxMembers = ROOM_MAX;
+    this.started = false;
+    this.members = [{ userId: normalizeCode(host.userId), nickname: cleanNickname(host.nickname), isHost: true, ready: false }];
+  }
+  RoomState.prototype.hostId = function () {
+    var h = this.members.filter(function (m) { return m.isHost; })[0];
+    return h ? h.userId : null;
+  };
+  RoomState.prototype.find = function (userId) {
+    var id = normalizeCode(userId);
+    return this.members.filter(function (m) { return m.userId === id; })[0] || null;
+  };
+  RoomState.prototype.addMember = function (user) {
+    var id = normalizeCode(user && user.userId);
+    if (!isValidUserId(id)) return { ok: false, error: 'bad-id', message: '用户 ID 无效' };
+    if (this.started) return { ok: false, error: 'started', message: '对局已经开始' };
+    if (this.find(id)) return { ok: true, rejoined: true }; // 同一用户重连
+    if (this.members.length >= this.maxMembers) return { ok: false, error: 'full', message: '房间已满（双人对局，最多 2 人）' };
+    this.members.push({ userId: id, nickname: cleanNickname(user.nickname), isHost: false, ready: false });
+    return { ok: true };
+  };
+  RoomState.prototype.removeMember = function (userId) {
+    var id = normalizeCode(userId);
+    var before = this.members.length;
+    this.members = this.members.filter(function (m) { return m.userId !== id; });
+    return this.members.length !== before;
+  };
+  RoomState.prototype.setReady = function (userId, ready) {
+    var m = this.find(userId);
+    if (!m) return false;
+    m.ready = !!ready;
+    return true;
+  };
+  RoomState.prototype.setGame = function (game, junqiMode) {
+    if (GAMES[game]) this.game = game;
+    if (JUNQI_MODES[junqiMode]) this.junqiMode = junqiMode;
+    this.members.forEach(function (m) { m.ready = false; }); // 换游戏后重新准备
+  };
+  RoomState.prototype.notReadyNames = function () {
+    return this.members.filter(function (m) { return !m.ready; })
+      .map(function (m) { return m.nickname; });
+  };
+  RoomState.prototype.canStart = function () {
+    return !this.started && this.members.length >= 2 &&
+      this.members.every(function (m) { return m.ready; });
+  };
+  RoomState.prototype.snapshot = function () {
+    return {
+      code: this.code, game: this.game, junqiMode: this.junqiMode,
+      maxMembers: this.maxMembers, started: this.started,
+      members: this.members.map(function (m) {
+        return { userId: m.userId, nickname: m.nickname, isHost: m.isHost, ready: m.ready };
+      })
+    };
+  };
+  RoomState.fromSnapshot = function (snap) {
+    if (!snap || !isValidRoomCode(snap.code) || !Array.isArray(snap.members) || !snap.members.length) return null;
+    var host = snap.members.filter(function (m) { return m.isHost; })[0] || snap.members[0];
+    var room = new RoomState(snap.code, snap.game, snap.junqiMode, host);
+    room.maxMembers = snap.maxMembers || ROOM_MAX;
+    room.started = !!snap.started;
+    room.members = snap.members.filter(function (m) { return m && isValidUserId(m.userId); })
+      .map(function (m) {
+        return { userId: normalizeCode(m.userId), nickname: cleanNickname(m.nickname), isHost: !!m.isHost, ready: !!m.ready };
+      });
+    return room.members.length ? room : null;
+  };
 
-function showStep(step) {
-  [stepCreate, stepWait, stepJoin, stepConnected].forEach(s => s.classList.add('hidden'));
-  step.classList.remove('hidden');
-}
+  /* ---- 协议消息校验 ---- */
+  var MSG_TYPES = ['presence-ping', 'presence-ack', 'invite', 'invite-response',
+    'room-join', 'room-state', 'room-ready', 'room-start', 'room-leave',
+    'room-kick', 'room-error', 'room-closed'];
+  function validateMessage(data) {
+    if (!data || typeof data !== 'object' || MSG_TYPES.indexOf(data.type) < 0) return false;
+    switch (data.type) {
+      case 'presence-ping':
+      case 'presence-ack':
+      case 'room-join':
+        return isValidUserId(data.userId);
+      case 'invite':
+        return isValidUserId(data.fromId) && isValidRoomCode(data.roomCode) && !!GAMES[data.game];
+      case 'invite-response':
+        return typeof data.accepted === 'boolean' && isValidRoomCode(data.roomCode);
+      case 'room-state':
+        return !!RoomState.fromSnapshot(data.room);
+      case 'room-ready':
+        return isValidUserId(data.userId) && typeof data.ready === 'boolean';
+      case 'room-start':
+        return isValidRoomCode(data.roomCode) && !!GAMES[data.game] &&
+          isValidUserId(data.hostId) && isValidUserId(data.guestId);
+      case 'room-leave':
+        return isValidUserId(data.userId);
+      case 'room-kick':
+      case 'room-closed':
+        return true;
+      case 'room-error':
+        return typeof data.message === 'string';
+      default:
+        return false;
+    }
+  }
+  function buildInvite(from, room) {
+    return {
+      type: 'invite', fromId: normalizeCode(from.id), fromNickname: cleanNickname(from.nickname),
+      roomCode: normalizeCode(room.code), game: room.game,
+      junqiMode: room.junqiMode || 'default'
+    };
+  }
+  function gameUrl(game, isHost, junqiMode) {
+    var url = game + '.html?mode=online&host=' + (isHost ? 'true' : 'false');
+    if (game === 'junqi') url += '&gameMode=' + (JUNQI_MODES[junqiMode] ? junqiMode : 'default') + '&room=1';
+    return url;
+  }
 
-document.querySelector('.modal-backdrop').addEventListener('click', hideModal);
-document.querySelector('.modal-close').addEventListener('click', hideModal);
+  var core = {
+    USER_PREFIX: USER_PREFIX, ROOM_PREFIX: ROOM_PREFIX,
+    generateCode: generateCode, normalizeCode: normalizeCode,
+    isValidUserId: isValidUserId, isValidRoomCode: isValidRoomCode,
+    userPeerId: userPeerId, roomPeerId: roomPeerId, cleanNickname: cleanNickname,
+    loadProfile: loadProfile, saveProfile: saveProfile,
+    loadFriends: loadFriends, saveFriends: saveFriends,
+    addFriend: addFriend, removeFriend: removeFriend,
+    RoomState: RoomState, validateMessage: validateMessage,
+    buildInvite: buildInvite, gameUrl: gameUrl,
+    GAMES: GAMES, JUNQI_MODES: JUNQI_MODES, ROOM_MAX: ROOM_MAX
+  };
+  if (typeof module !== 'undefined' && module.exports) { module.exports = core; }
+  if (typeof document === 'undefined') return;
 
-/* ===== Game Card Clicks ===== */
-document.querySelectorAll('.game-card').forEach(card => {
-  const game = card.dataset.game;
-  if (!game || card.classList.contains('coming-soon')) return;
+  /* ================= 大厅界面与网络 ================= */
+  var PEER_OPTS = { host: 'peerjs.92k.de', port: 443, secure: true, debug: 1 };
+  var profile = loadProfile(localStorage);
+  var friends = loadFriends(localStorage);
+  var presence = {}; // friendId -> 'online' | 'offline' | 'unknown'
+  friends.forEach(function (f) { presence[f.id] = 'unknown'; });
 
-  card.querySelectorAll('.mode-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const mode = btn.dataset.mode;
-      currentGame = game;
-      currentMode = mode;
+  var userPeer = null;        // 我的用户 Peer（好友找我靠它）
+  var userPeerReady = false;
+  var pendingProbes = {};     // peerId -> {resolve, timer}
+  var room = null;            // {role, state:RoomState, roomPeer, conns:{userId:conn}, conn}
+  var currentGame = 'junqi';  // 点卡片“联机”时预选的游戏
+  var pendingInvite = null;   // 收到的邀请 {msg, conn}
+  var probing = false;
 
-      if (mode === 'online') {
-        showModal();
-      } else if (mode === 'ai') {
-        currentGame = game;
-        showDifficultyModal();
-      } else {
-        const url = `${game}.html?mode=${mode}`;
-        window.location.href = url;
+  function $(id) { return document.getElementById(id); }
+  var toastTimer = null;
+  function toast(msg) {
+    var el = $('lobbyToast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.classList.remove('show'); }, 3200);
+  }
+  function copyText(text, okMsg) {
+    function done() { toast(okMsg || '已复制'); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallback(); });
+    } else fallback();
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = text; document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); done(); } catch (e) { toast('复制失败，请手动复制：' + text); }
+      ta.remove();
+    }
+  }
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  /* ---------- 我的 ID / 昵称 ---------- */
+  function renderProfile() {
+    $('myNickname').value = profile.nickname;
+    $('myUserId').textContent = profile.id;
+  }
+  function setSelfStatus(text, cls) {
+    var el = $('selfStatus');
+    el.textContent = text;
+    el.className = 'presence-dot ' + (cls || 'unknown');
+    $('selfStatusText').textContent = text;
+  }
+
+  function initUserPeer() {
+    if (typeof Peer === 'undefined') {
+      setSelfStatus('联机组件未加载（网络问题），好友/房间暂不可用', 'offline');
+      return;
+    }
+    if (userPeer) { try { userPeer.destroy(); } catch (e) {} }
+    userPeerReady = false;
+    setSelfStatus('正在上线…', 'unknown');
+    userPeer = new Peer(userPeerId(profile.id), PEER_OPTS);
+    userPeer.on('open', function () {
+      userPeerReady = true;
+      setSelfStatus('在线，好友可以邀请你', 'online');
+      refreshPresence();
+    });
+    userPeer.on('connection', function (conn) { handleIncoming(conn); });
+    userPeer.on('disconnected', function () {
+      userPeerReady = false;
+      setSelfStatus('连接中断，正在重连…', 'unknown');
+      if (userPeer && !userPeer.destroyed) userPeer.reconnect();
+    });
+    userPeer.on('error', function (err) {
+      console.error('User peer error:', err);
+      if (err.type === 'unavailable-id') {
+        userPeerReady = false;
+        setSelfStatus('你的 ID 已在另一标签页/设备上线，好友邀请会发到那边；关掉那边后点“重新上线”', 'offline');
+        $('btnReconnect').classList.remove('hidden');
+      } else if (err.type === 'peer-unavailable') {
+        // 探测/邀请对方不在线：从错误信息里解析目标 Peer ID
+        var m = /peer\s+(\S+)/i.exec(err.message || '');
+        var target = m && m[1];
+        if (target && pendingProbes[target]) {
+          var p = pendingProbes[target];
+          delete pendingProbes[target];
+          clearTimeout(p.timer);
+          p.resolve(false);
+        }
+      } else if (!userPeerReady) {
+        setSelfStatus('上线失败：' + err.message, 'offline');
+        $('btnReconnect').classList.remove('hidden');
       }
     });
-  });
-});
+  }
 
-/* ===== PeerJS P2P ===== */
-function initPeer() {
-  if (peer) peer.destroy();
+  /* 收到好友的探测 / 邀请连接 */
+  function handleIncoming(conn) {
+    conn.on('data', function (data) {
+      if (!validateMessage(data)) return;
+      if (data.type === 'presence-ping') {
+        if (conn.open) conn.send({ type: 'presence-ack', userId: profile.id, nickname: profile.nickname });
+        // 顺带把对方标记在线（他在大厅里）
+        if (presence.hasOwnProperty(data.userId)) { presence[data.userId] = 'online'; renderFriends(); }
+      } else if (data.type === 'invite') {
+        showInvite(data, conn);
+      }
+    });
+  }
 
-  peer = new Peer({
-    host: 'peerjs.92k.de',
-    port: 443,
-    secure: true,
-    debug: 1
-  });
+  /* ---------- 好友列表与在线状态 ---------- */
+  function friendLabel(f) { return f.remark || f.id; }
+  function renderFriends() {
+    var list = $('friendList');
+    if (!friends.length) {
+      list.innerHTML = '<p class="social-empty">还没有好友。把你的 ID 码发给朋友，或输入朋友的 ID 码添加。</p>';
+      return;
+    }
+    list.innerHTML = friends.map(function (f) {
+      var st = presence[f.id] || 'unknown';
+      var stText = st === 'online' ? '在线' : st === 'offline' ? '离线' : '未知';
+      var inviteBtn = (room && room.role === 'host')
+        ? '<button class="mini-btn accent" data-invite="' + f.id + '">邀请进房</button>' : '';
+      return '<div class="friend-row">' +
+        '<span class="presence-dot ' + st + '" title="' + stText + '"></span>' +
+        '<span class="friend-name">' + esc(friendLabel(f)) + '</span>' +
+        '<span class="friend-id">' + f.id + ' · ' + stText + '</span>' +
+        inviteBtn +
+        '<button class="mini-btn danger" data-remove-friend="' + f.id + '">删除</button>' +
+        '</div>';
+    }).join('');
+    list.querySelectorAll('[data-remove-friend]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        friends = removeFriend(friends, btn.dataset.removeFriend);
+        saveFriends(localStorage, friends);
+        renderFriends();
+        toast('已删除好友');
+      });
+    });
+    list.querySelectorAll('[data-invite]').forEach(function (btn) {
+      btn.addEventListener('click', function () { inviteFriend(btn.dataset.invite); });
+    });
+  }
 
-  peer.on('open', (id) => {
-    myPeerIdEl.textContent = id;
-    showStep(stepWait);
-  });
+  /* 节制地探测好友在线状态：串行、每个 4 秒超时，手动刷新或上线时触发 */
+  function probeFriend(friendId) {
+    return new Promise(function (resolve) {
+      if (!userPeerReady) return resolve(false);
+      var target = userPeerId(friendId);
+      var conn = userPeer.connect(target, { reliable: true, metadata: { kind: 'presence' } });
+      var done = false;
+      function finish(ok) {
+        if (done) return;
+        done = true;
+        delete pendingProbes[target];
+        try { conn.close(); } catch (e) {}
+        resolve(ok);
+      }
+      pendingProbes[target] = {
+        resolve: finish,
+        timer: setTimeout(function () { finish(false); }, 4000)
+      };
+      conn.on('open', function () {
+        conn.send({ type: 'presence-ping', userId: profile.id, nickname: profile.nickname });
+      });
+      conn.on('data', function (data) {
+        if (validateMessage(data) && data.type === 'presence-ack' && data.userId === friendId) finish(true);
+      });
+      conn.on('error', function () { finish(false); });
+    });
+  }
+  function refreshPresence() {
+    if (probing || !userPeerReady || !friends.length) return;
+    probing = true;
+    var queue = friends.slice();
+    (function next() {
+      var f = queue.shift();
+      if (!f) { probing = false; renderFriends(); return; }
+      probeFriend(f.id).then(function (ok) {
+        presence[f.id] = ok ? 'online' : 'offline';
+        renderFriends();
+        next();
+      });
+    })();
+  }
 
-  peer.on('connection', (connection) => {
-    conn = connection;
-    setupConnection(true); // Host side
-  });
+  /* ---------- 邀请好友 ---------- */
+  function inviteFriend(friendId) {
+    if (!room || room.role !== 'host') { toast('先创建房间，再邀请好友'); return; }
+    if (!userPeerReady) { toast('你还没上线成功，稍后再试'); return; }
+    if (room.state.members.length >= room.state.maxMembers) { toast('房间已满'); return; }
+    var target = userPeerId(friendId);
+    var conn = userPeer.connect(target, { reliable: true, metadata: { kind: 'invite' } });
+    var settled = false;
+    var timer = setTimeout(function () {
+      if (settled) return;
+      settled = true;
+      presence[friendId] = 'offline';
+      renderFriends();
+      toast('好友不在线或没回应，可复制房间码 ' + room.state.code + ' 手动发给对方');
+      try { conn.close(); } catch (e) {}
+    }, 12000);
+    pendingProbes[target] = {
+      timer: timer,
+      resolve: function () { // peer-unavailable
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        presence[friendId] = 'offline';
+        renderFriends();
+        toast('好友不在线（没打开大厅），可复制房间码 ' + room.state.code + ' 手动发给对方');
+      }
+    };
+    conn.on('open', function () {
+      presence[friendId] = 'online';
+      conn.send(buildInvite(profile, room.state));
+      toast('邀请已发送，等待对方确认…');
+    });
+    conn.on('data', function (data) {
+      if (!validateMessage(data) || data.type !== 'invite-response') return;
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      delete pendingProbes[target];
+      toast(data.accepted ? '对方接受了邀请，正在加入房间…' : '对方拒绝了邀请');
+      try { conn.close(); } catch (e) {}
+    });
+  }
 
-  peer.on('error', (err) => {
-    console.error('Peer error:', err);
-    alert('联机出错: ' + err.message);
-    hideModal();
-  });
-}
+  function showInvite(msg, conn) {
+    pendingInvite = { msg: msg, conn: conn };
+    $('inviteText').textContent = (msg.fromNickname || msg.fromId) + ' 邀请你玩' +
+      GAMES[msg.game] + (msg.game === 'junqi' ? '（' + JUNQI_MODES[msg.junqiMode] + '）' : '') +
+      '，房间码 ' + msg.roomCode;
+    $('invite-modal').classList.add('show');
+  }
+  function respondInvite(accepted) {
+    if (!pendingInvite) return;
+    var msg = pendingInvite.msg, conn = pendingInvite.conn;
+    pendingInvite = null;
+    $('invite-modal').classList.remove('show');
+    if (conn && conn.open) {
+      conn.send({ type: 'invite-response', accepted: accepted, roomCode: msg.roomCode });
+    }
+    if (accepted) {
+      if (room) leaveRoom(true);
+      openRoomModal(msg.game);
+      joinRoom(msg.roomCode);
+    }
+  }
 
-function setupConnection(isHost) {
-  if (!conn) return;
+  /* ---------- 房间系统 ---------- */
+  function openRoomModal(game) {
+    currentGame = GAMES[game] ? game : currentGame;
+    $('roomGameSelect').value = currentGame;
+    syncJunqiModeRow();
+    $('room-modal').classList.add('show');
+    if (!room) showRoomStep('choose');
+  }
+  function closeRoomModal() {
+    $('room-modal').classList.remove('show');
+  }
+  function showRoomStep(step) {
+    ['choose', 'lobby'].forEach(function (s) {
+      $('room-step-' + s).classList.toggle('hidden', s !== step);
+    });
+  }
+  function syncJunqiModeRow() {
+    $('junqiModeRow').classList.toggle('hidden', $('roomGameSelect').value !== 'junqi');
+  }
 
-  conn.on('open', () => {
-    showStep(stepConnected);
-    setTimeout(() => {
-      const hostParam = isHost ? 'true' : 'false';
-      const url = `${currentGame}.html?mode=online&host=${hostParam}`;
-      sessionStorage.setItem('peerId', peer.id);
-      sessionStorage.setItem('connPeerId', conn.peer);
-      sessionStorage.setItem('isHost', isHost ? '1' : '0');
-      window.location.href = url;
-    }, 800);
-  });
+  function createRoom() {
+    if (!userPeerReady) { toast('你还没上线成功，等“在线”后再创建房间'); return; }
+    if (room) { toast('你已经在房间里了'); return; }
+    var game = $('roomGameSelect').value;
+    var junqiMode = $('junqiModeSelect').value;
+    tryCreateRoom(game, junqiMode, 0);
+  }
+  function tryCreateRoom(game, junqiMode, attempt) {
+    var code = generateCode(ROOM_CODE_LEN);
+    var roomPeer = new Peer(roomPeerId(code), PEER_OPTS);
+    var opened = false;
+    roomPeer.on('open', function () {
+      opened = true;
+      room = {
+        role: 'host',
+        state: new RoomState(code, game, junqiMode, { userId: profile.id, nickname: profile.nickname }),
+        roomPeer: roomPeer,
+        conns: {}
+      };
+      roomPeer.on('connection', handleRoomJoinConn);
+      showRoomStep('lobby');
+      renderRoom();
+      renderFriends(); // 好友列表出现“邀请进房”
+      toast('房间已创建，房间码 ' + code);
+    });
+    roomPeer.on('error', function (err) {
+      console.error('Room peer error:', err);
+      if (!opened && err.type === 'unavailable-id' && attempt < 5) {
+        try { roomPeer.destroy(); } catch (e) {}
+        tryCreateRoom(game, junqiMode, attempt + 1); // 房间码撞了，换一个
+      } else if (!opened) {
+        toast('创建房间失败：' + err.message);
+      }
+    });
+  }
 
-  conn.on('error', (err) => {
-    console.error('Connection error:', err);
-    alert('连接出错');
-    hideModal();
-  });
-}
+  function handleRoomJoinConn(conn) {
+    conn.on('data', function (data) {
+      if (!room || room.role !== 'host' || !validateMessage(data)) return;
+      if (data.type === 'room-join') {
+        var res = room.state.addMember({ userId: data.userId, nickname: data.nickname });
+        if (!res.ok) {
+          if (conn.open) conn.send({ type: 'room-error', message: res.message });
+          setTimeout(function () { try { conn.close(); } catch (e) {} }, 300);
+          return;
+        }
+        room.conns[data.userId] = conn;
+        conn._userId = data.userId;
+        broadcastRoomState();
+        renderRoom();
+        toast(cleanNickname(data.nickname) + ' 加入了房间');
+      } else if (data.type === 'room-ready' && conn._userId === data.userId) {
+        room.state.setReady(data.userId, data.ready);
+        broadcastRoomState();
+        renderRoom();
+      } else if (data.type === 'room-leave' && conn._userId === data.userId) {
+        removeGuest(data.userId, true);
+      }
+    });
+    conn.on('close', function () {
+      if (room && room.role === 'host' && conn._userId) removeGuest(conn._userId, true);
+    });
+  }
+  function removeGuest(userId, notify) {
+    if (!room || room.role !== 'host') return;
+    var member = room.state.find(userId);
+    if (room.conns[userId]) { try { room.conns[userId].close(); } catch (e) {} delete room.conns[userId]; }
+    if (room.state.removeMember(userId)) {
+      broadcastRoomState();
+      renderRoom();
+      if (notify && member) toast(member.nickname + ' 离开了房间');
+    }
+  }
+  function broadcastRoomState() {
+    if (!room || room.role !== 'host') return;
+    var msg = { type: 'room-state', room: room.state.snapshot() };
+    Object.keys(room.conns).forEach(function (id) {
+      var c = room.conns[id];
+      if (c && c.open) c.send(msg);
+    });
+  }
 
-document.getElementById('btn-create-room').addEventListener('click', () => {
-  initPeer();
-});
+  function joinRoom(codeRaw) {
+    var code = normalizeCode(codeRaw);
+    if (!isValidRoomCode(code)) { toast('房间码格式不对，应为 6 位字母数字'); return; }
+    if (!userPeerReady) { toast('你还没上线成功，稍后再试'); return; }
+    if (room) { toast('你已经在房间里了，先离开当前房间'); return; }
+    var target = roomPeerId(code);
+    var conn = userPeer.connect(target, { reliable: true, metadata: { kind: 'room-join' } });
+    var joined = false;
+    var timer = setTimeout(function () {
+      if (!joined) {
+        toast('没找到这个房间：房间码不对，或房主已离线/关闭房间');
+        try { conn.close(); } catch (e) {}
+      }
+    }, 8000);
+    pendingProbes[target] = {
+      timer: timer,
+      resolve: function () {
+        if (joined) return;
+        clearTimeout(timer);
+        toast('没找到这个房间：房间码不对，或房主已离线/关闭房间');
+      }
+    };
+    conn.on('open', function () {
+      conn.send({ type: 'room-join', userId: profile.id, nickname: profile.nickname });
+    });
+    conn.on('data', function (data) {
+      if (!validateMessage(data)) return;
+      if (data.type === 'room-error') {
+        clearTimeout(timer);
+        delete pendingProbes[target];
+        toast(data.message);
+        try { conn.close(); } catch (e) {}
+      } else if (data.type === 'room-state') {
+        var state = RoomState.fromSnapshot(data.room);
+        if (!state) return;
+        if (!joined) {
+          joined = true;
+          clearTimeout(timer);
+          delete pendingProbes[target];
+          room = { role: 'guest', state: state, conn: conn };
+          showRoomStep('lobby');
+          toast('已加入房间 ' + code);
+        } else if (room && room.role === 'guest') {
+          room.state = state;
+        }
+        renderRoom();
+      } else if (data.type === 'room-start') {
+        startGame(data);
+      } else if (data.type === 'room-kick') {
+        toast('你被房主移出了房间');
+        exitRoomLocal();
+      } else if (data.type === 'room-closed') {
+        toast('房主已关闭房间');
+        exitRoomLocal();
+      }
+    });
+    conn.on('close', function () {
+      if (joined && room && room.role === 'guest' && !room.starting) {
+        toast('与房主的连接已断开');
+        exitRoomLocal();
+      }
+    });
+  }
 
-document.getElementById('btn-show-join').addEventListener('click', () => {
-  showStep(stepJoin);
-});
+  function exitRoomLocal() {
+    room = null;
+    showRoomStep('choose');
+    renderFriends();
+  }
+  function leaveRoom(silent) {
+    if (!room) return;
+    if (room.role === 'host') {
+      Object.keys(room.conns).forEach(function (id) {
+        var c = room.conns[id];
+        if (c && c.open) c.send({ type: 'room-closed' });
+        try { c.close(); } catch (e) {}
+      });
+      try { room.roomPeer.destroy(); } catch (e) {}
+      if (!silent) toast('房间已关闭');
+    } else {
+      if (room.conn && room.conn.open) room.conn.send({ type: 'room-leave', userId: profile.id });
+      try { room.conn.close(); } catch (e) {}
+      if (!silent) toast('已离开房间');
+    }
+    exitRoomLocal();
+  }
 
-document.getElementById('btn-copy-id').addEventListener('click', () => {
-  navigator.clipboard.writeText(myPeerIdEl.textContent).then(() => {
-    const btn = document.getElementById('btn-copy-id');
-    const old = btn.textContent;
-    btn.textContent = '已复制';
-    setTimeout(() => btn.textContent = old, 1500);
-  });
-});
+  function renderRoom() {
+    if (!room) return;
+    var st = room.state;
+    $('roomCodeText').textContent = st.code;
+    $('roomGameText').textContent = GAMES[st.game] +
+      (st.game === 'junqi' ? ' · ' + JUNQI_MODES[st.junqiMode] : '');
+    $('roomMemberList').innerHTML = st.members.map(function (m) {
+      var me = m.userId === profile.id;
+      var kick = (room.role === 'host' && !m.isHost)
+        ? '<button class="mini-btn danger" data-kick="' + m.userId + '">踢出</button>' : '';
+      return '<div class="member-row">' +
+        '<span class="member-name">' + esc(m.nickname) + (me ? '（我）' : '') + '</span>' +
+        (m.isHost ? '<span class="member-tag">房主</span>' : '') +
+        '<span class="member-ready ' + (m.ready ? 'yes' : 'no') + '">' +
+        (m.ready ? '✓ 已准备' : '未准备') + '</span>' + kick + '</div>';
+    }).join('') +
+      (st.members.length < st.maxMembers
+        ? '<div class="member-row empty">等待玩家加入…把房间码或邀请发给朋友</div>' : '');
+    $('roomMemberList').querySelectorAll('[data-kick]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var id = btn.dataset.kick;
+        var c = room.conns[id];
+        if (c && c.open) c.send({ type: 'room-kick' });
+        removeGuest(id, true);
+      });
+    });
+    // 房主在房间内直接邀请好友（好友面板在弹窗后面点不到）
+    var inviteBox = $('roomInviteList');
+    if (room.role === 'host' && friends.length && st.members.length < st.maxMembers) {
+      inviteBox.innerHTML = '<p class="social-hint" style="margin:10px 0 4px">邀请好友进房：</p>' +
+        friends.map(function (f) {
+          var s = presence[f.id] || 'unknown';
+          return '<div class="friend-row"><span class="presence-dot ' + s + '"></span>' +
+            '<span class="friend-name">' + esc(friendLabel(f)) + '</span>' +
+            '<span class="friend-id">' + f.id + '</span>' +
+            '<button class="mini-btn accent" data-room-invite="' + f.id + '">邀请</button></div>';
+        }).join('');
+      inviteBox.querySelectorAll('[data-room-invite]').forEach(function (btn) {
+        btn.addEventListener('click', function () { inviteFriend(btn.dataset.roomInvite); });
+      });
+    } else {
+      inviteBox.innerHTML = '';
+    }
+    var me = st.find(profile.id);
+    $('btnReady').textContent = me && me.ready ? '取消准备' : '准备';
+    var startBtn = $('btnStartGame');
+    if (room.role === 'host') {
+      startBtn.classList.remove('hidden');
+      startBtn.disabled = !st.canStart();
+      $('roomHint').textContent = st.members.length < 2
+        ? '还差一位玩家加入'
+        : st.canStart() ? '全员已准备，可以开始！'
+        : '等待准备：' + st.notReadyNames().join('、');
+    } else {
+      startBtn.classList.add('hidden');
+      $('roomHint').textContent = st.canStart()
+        ? '全员已准备，等待房主开始…'
+        : '点“准备”后，等全员准备、房主开始';
+    }
+    // 房主在房间里改游戏/模式（会重置准备状态）
+    $('roomGameChange').classList.toggle('hidden', room.role !== 'host');
+    if (room.role === 'host') {
+      $('roomGameSelect2').value = st.game;
+      $('junqiModeSelect2').value = st.junqiMode;
+      $('junqiModeRow2').classList.toggle('hidden', st.game !== 'junqi');
+    }
+    renderFriends(); // 邀请按钮随房间状态刷新
+  }
 
-document.getElementById('btn-join-room').addEventListener('click', () => {
-  const targetId = peerIdInput.value.trim();
-  if (!targetId) return;
+  function toggleReady() {
+    if (!room) return;
+    var me = room.state.find(profile.id);
+    if (!me) return;
+    var next = !me.ready;
+    if (room.role === 'host') {
+      room.state.setReady(profile.id, next);
+      broadcastRoomState();
+      renderRoom();
+    } else if (room.conn && room.conn.open) {
+      room.conn.send({ type: 'room-ready', userId: profile.id, ready: next });
+      // 本地先乐观更新，房主广播会校正
+      room.state.setReady(profile.id, next);
+      renderRoom();
+    }
+  }
 
-  initPeer();
+  function hostStartGame() {
+    if (!room || room.role !== 'host') return;
+    if (!room.state.canStart()) { toast('需要全员准备后才能开始'); return; }
+    var guest = room.state.members.filter(function (m) { return !m.isHost; })[0];
+    var msg = {
+      type: 'room-start', roomCode: room.state.code, game: room.state.game,
+      junqiMode: room.state.junqiMode, hostId: profile.id, guestId: guest.userId
+    };
+    room.state.started = true;
+    Object.keys(room.conns).forEach(function (id) {
+      var c = room.conns[id];
+      if (c && c.open) c.send(msg);
+    });
+    startGame(msg);
+  }
 
-  peer.on('open', () => {
-    conn = peer.connect(targetId, { reliable: true });
-    setupConnection(false); // Joiner side
-  });
-});
+  /* 双方同步跳转游戏页，沿用现有联机握手约定 */
+  function startGame(msg) {
+    var isHost = msg.hostId === profile.id;
+    var otherId = isHost ? msg.guestId : msg.hostId;
+    if (room) room.starting = true;
+    sessionStorage.setItem('peerId', userPeerId(profile.id));
+    sessionStorage.setItem('connPeerId', userPeerId(otherId));
+    sessionStorage.setItem('isHost', isHost ? '1' : '0');
+    sessionStorage.setItem('roomCode', msg.roomCode);
+    toast('开始游戏，正在进入' + GAMES[msg.game] + '…');
+    // 先释放大厅的 Peer ID，游戏页才能用同一 ID 重新注册
+    setTimeout(function () {
+      if (room && room.roomPeer) { try { room.roomPeer.destroy(); } catch (e) {} }
+      if (userPeer) { try { userPeer.destroy(); } catch (e) {} }
+      window.location.href = gameUrl(msg.game, isHost, msg.junqiMode);
+    }, 400);
+  }
 
-/* ===== Difficulty Modal ===== */
-const diffModal = document.getElementById('difficulty-modal');
+  /* ---------- 界面事件 ---------- */
+  function initUI() {
+    renderProfile();
+    renderFriends();
 
-function showDifficultyModal() {
-  diffModal.classList.add('show');
-}
+    $('btnCopyMyId').addEventListener('click', function () {
+      copyText(profile.id, 'ID 码已复制，发给朋友让他添加你');
+    });
+    $('btnSaveNickname').addEventListener('click', function () {
+      profile.nickname = cleanNickname($('myNickname').value, profile.nickname);
+      saveProfile(localStorage, profile);
+      renderProfile();
+      toast('昵称已保存');
+    });
+    $('btnReconnect').addEventListener('click', function () {
+      $('btnReconnect').classList.add('hidden');
+      initUserPeer();
+    });
+    $('btnRegenId').addEventListener('click', function () {
+      if (!confirm('换新 ID 后，朋友列表里别人存的你的旧 ID 就找不到你了，确定要换吗？')) return;
+      profile.id = generateCode(USER_ID_LEN);
+      saveProfile(localStorage, profile);
+      renderProfile();
+      initUserPeer();
+      toast('已生成新 ID：' + profile.id);
+    });
 
-function hideDifficultyModal() {
-  diffModal.classList.remove('show');
-}
+    $('btnAddFriend').addEventListener('click', function () {
+      var res = addFriend(friends, profile.id, $('friendIdInput').value, $('friendRemarkInput').value);
+      if (!res.ok) { toast(res.error); return; }
+      friends = res.friends;
+      saveFriends(localStorage, friends);
+      presence[friends[friends.length - 1].id] = 'unknown';
+      $('friendIdInput').value = '';
+      $('friendRemarkInput').value = '';
+      renderFriends();
+      toast('好友已添加');
+      refreshPresence();
+    });
+    $('btnRefreshPresence').addEventListener('click', function () {
+      toast('正在刷新好友在线状态…');
+      refreshPresence();
+    });
 
-document.getElementById('difficulty-close').addEventListener('click', hideDifficultyModal);
-document.querySelector('#difficulty-modal .modal-backdrop').addEventListener('click', hideDifficultyModal);
+    // 游戏卡片
+    document.querySelectorAll('.game-card').forEach(function (card) {
+      var game = card.dataset.game;
+      if (!game || card.classList.contains('coming-soon')) return;
+      card.querySelectorAll('.mode-btn').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          var mode = btn.dataset.mode;
+          if (mode === 'online') openRoomModal(game);
+          else if (mode === 'ai') { currentGame = game; $('difficulty-modal').classList.add('show'); }
+          else window.location.href = game + '.html?mode=' + mode;
+        });
+      });
+    });
+    document.querySelectorAll('.difficulty-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        $('difficulty-modal').classList.remove('show');
+        window.location.href = currentGame + '.html?mode=ai&difficulty=' + btn.dataset.diff;
+      });
+    });
+    $('difficulty-close').addEventListener('click', function () {
+      $('difficulty-modal').classList.remove('show');
+    });
 
-document.querySelectorAll('.difficulty-btn').forEach(btn => {
-  btn.addEventListener('click', () => {
-    const diff = btn.dataset.diff;
-    hideDifficultyModal();
-    const url = `${currentGame}.html?mode=ai&difficulty=${diff}`;
-    window.location.href = url;
-  });
-});
+    // 房间模态框
+    $('roomGameSelect').addEventListener('change', syncJunqiModeRow);
+    $('btnCreateRoom').addEventListener('click', createRoom);
+    $('btnJoinRoom').addEventListener('click', function () { joinRoom($('roomCodeInput').value); });
+    $('btnCopyRoomCode').addEventListener('click', function () {
+      if (room) copyText(room.state.code, '房间码已复制，发给朋友加入');
+    });
+    $('btnReady').addEventListener('click', toggleReady);
+    $('btnStartGame').addEventListener('click', hostStartGame);
+    $('btnLeaveRoom').addEventListener('click', function () { leaveRoom(false); });
+    $('room-close').addEventListener('click', closeRoomModal);
+    document.querySelector('#room-modal .modal-backdrop').addEventListener('click', closeRoomModal);
+    function hostChangeGame() {
+      if (!room || room.role !== 'host') return;
+      room.state.setGame($('roomGameSelect2').value, $('junqiModeSelect2').value);
+      broadcastRoomState();
+      renderRoom();
+      toast('已切换为' + GAMES[room.state.game] + '，请重新准备');
+    }
+    $('roomGameSelect2').addEventListener('change', hostChangeGame);
+    $('junqiModeSelect2').addEventListener('change', hostChangeGame);
 
-/* ===== Nav ===== */
-document.querySelectorAll('.nav-link').forEach(link => {
-  link.addEventListener('click', (e) => {
-    e.preventDefault();
-    document.querySelectorAll('.nav-link').forEach(l => l.classList.remove('active'));
-    link.classList.add('active');
-  });
-});
+    // 邀请弹窗
+    $('btnAcceptInvite').addEventListener('click', function () { respondInvite(true); });
+    $('btnDeclineInvite').addEventListener('click', function () { respondInvite(false); });
+
+    // 导航
+    document.querySelectorAll('.nav-link').forEach(function (link) {
+      link.addEventListener('click', function (e) {
+        e.preventDefault();
+        document.querySelectorAll('.nav-link').forEach(function (l) { l.classList.remove('active'); });
+        link.classList.add('active');
+        if (link.dataset.view === 'friends') {
+          $('social-section').scrollIntoView({ behavior: 'smooth' });
+        }
+      });
+    });
+
+    window.addEventListener('beforeunload', function () {
+      if (room && room.role === 'guest' && room.conn && room.conn.open) {
+        room.conn.send({ type: 'room-leave', userId: profile.id });
+      }
+    });
+  }
+
+  initUI();
+  initUserPeer();
+})();
