@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Chess Lounge — 棋艺 lounge</title>
-  <link rel="stylesheet" href="style.css?v=20261230d">
+  <link rel="stylesheet" href="style.css?v=20261231a">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 </head>
@@ -50,7 +50,7 @@
             <button class="mini-btn accent" id="btnCopyMyId">复制ID码</button>
             <button class="mini-btn danger" id="btnRegenId">换新ID</button>
           </div>
-          <p class="social-hint">把 ID 码发给朋友，对方添加后就能邀请你。ID 存在本机浏览器，换设备/清缓存会变。<br>大厅版本 <b>v20261230d</b>：联机双方请确认版本一致，不一致按 Ctrl+F5 刷新。</p>
+          <p class="social-hint">把 ID 码发给朋友，对方向你发送好友申请，你同意后自动互加好友。ID 存在本机浏览器，换设备/清缓存会变。<br>大厅版本 <b>v20261231a</b>：联机双方请确认版本一致，不一致按 Ctrl+F5 刷新。</p>
         </div>
 
         <div class="social-card friends-card">
@@ -60,10 +60,10 @@
           <div class="profile-row">
             <input type="text" id="friendIdInput" class="social-input" maxlength="8" placeholder="输入好友ID码（8位）" style="text-transform:uppercase">
             <input type="text" id="friendRemarkInput" class="social-input" maxlength="16" placeholder="备注（可选）">
-            <button class="mini-btn accent" id="btnAddFriend">添加好友</button>
+            <button class="mini-btn accent" id="btnAddFriend">发送申请</button>
           </div>
           <div id="friendList"></div>
-          <p class="social-hint">创建房间后，好友旁会出现“邀请进房”；好友需打开大厅在线才能收到邀请。</p>
+          <p class="social-hint">输入对方 ID 发送好友申请，对方在大厅里同意后双方自动互加，不用互相添加。对方不在线时申请会排队，对方上线后自动发送（双方需同时在线才能完成）。创建房间后，好友旁会出现“邀请进房”。</p>
         </div>
       </section>
 
@@ -257,6 +257,21 @@
       </div>
     </div>
 
+    <!-- 好友申请弹窗 -->
+    <div class="modal" id="friend-request-modal">
+      <div class="modal-backdrop"></div>
+      <div class="modal-content">
+        <h3 class="modal-title">好友申请</h3>
+        <div class="modal-body">
+          <p class="online-desc" id="friendRequestText"></p>
+          <div class="room-actions">
+            <button class="btn-primary" id="btnAcceptFriendRequest">同意</button>
+            <button class="btn-primary btn-ghost" id="btnRejectFriendRequest">拒绝</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="lobby-toast" id="lobbyToast"></div>
 
     <!-- 难度选择模态框 -->
@@ -289,11 +304,11 @@
 
     <!-- 页脚 -->
     <footer class="footer">
-      <p>Chess Lounge — 经典棋类游戏集合 · v20261230d</p>
+      <p>Chess Lounge — 经典棋类游戏集合 · v20261231a</p>
     </footer>
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/peerjs@1.4.7/dist/peerjs.min.js"></script>
-  <script src="main.js?v=20261230d"></script>
+  <script src="main.js?v=20261231a"></script>
 </body>
 </html>

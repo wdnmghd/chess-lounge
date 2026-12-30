@@ -29,6 +29,7 @@
   var JUNQI_MODES = { default: '默认模式', chaos: '混乱战斗', open: '全面战斗' };
   var PROFILE_KEY = 'chesslounge.profile.v1';
   var FRIENDS_KEY = 'chesslounge.friends.v1';
+  var PENDING_KEY = 'chesslounge.friendRequests.v1'; // 我发出的待处理好友申请
 
   function generateCode(len, rng) {
     var rand = rng || Math.random;
@@ -106,6 +107,69 @@
     return friends.filter(function (f) { return f.id !== id; });
   }
 
+  /* ---- 好友申请制：发出申请 -> 对方同意/拒绝，同意后双方自动互加 ----
+     待处理申请存本机：{id, remark, sent}。sent=false 表示对方不在线、
+     申请排队待发，对方上线被探测到时自动补发。每次打开大厅把 sent
+     重置为 false 重新补发（对方侧去重，不会重复弹窗），保证对方
+     上次没处理/没收到时这次能收到。无后端：双方需同时在线才能
+     完成申请流程。 */
+  function loadPending(storage) {
+    try {
+      var arr = JSON.parse(storage.getItem(PENDING_KEY) || '[]');
+      if (!Array.isArray(arr)) return [];
+      var seen = {};
+      return arr.filter(function (p) {
+        if (!p || !isValidUserId(p.id) || seen[normalizeCode(p.id)]) return false;
+        seen[normalizeCode(p.id)] = true;
+        return true;
+      }).map(function (p) {
+        return { id: normalizeCode(p.id), remark: String(p.remark || '').slice(0, 16), sent: false };
+      });
+    } catch (e) { return []; }
+  }
+  function savePending(storage, pending) {
+    try { storage.setItem(PENDING_KEY, JSON.stringify(pending)); } catch (e) { /* ignore */ }
+  }
+  function requestFriend(friends, pending, myId, friendId, remark) {
+    var id = normalizeCode(friendId);
+    if (!isValidUserId(id)) return { ok: false, error: 'ID 码格式不对，应为 8 位字母数字' };
+    if (id === normalizeCode(myId)) return { ok: false, error: '不能添加自己为好友' };
+    if (friends.some(function (f) { return f.id === id; })) return { ok: false, error: '你们已经是好友了' };
+    if (pending.some(function (p) { return p.id === id; })) return { ok: false, error: '已向对方发送过申请，正在等待同意' };
+    var next = pending.concat([{ id: id, remark: String(remark || '').trim().slice(0, 16), sent: false }]);
+    return { ok: true, pending: next, targetId: id };
+  }
+  function cancelRequest(pending, friendId) {
+    var id = normalizeCode(friendId);
+    return pending.filter(function (p) { return p.id !== id; });
+  }
+  function markRequestSent(pending, friendId, sent) {
+    var id = normalizeCode(friendId);
+    return pending.map(function (p) {
+      return p.id === id ? { id: p.id, remark: p.remark, sent: !!sent } : p;
+    });
+  }
+  /* 申请人收到回复：清待处理；同意则把对方加入好友（备注用申请时填的，
+     没填用对方昵称） */
+  function resolveRequest(friends, pending, myId, fromId, accepted, fromNickname) {
+    var id = normalizeCode(fromId);
+    var entry = pending.filter(function (p) { return p.id === id; })[0];
+    var nextPending = cancelRequest(pending, id);
+    if (!accepted) return { friends: friends, pending: nextPending, added: false, hadPending: !!entry };
+    var remark = (entry && entry.remark) || cleanNickname(fromNickname, '');
+    var res = addFriend(friends, myId, id, remark === '棋手' ? '' : remark);
+    return { friends: res.ok ? res.friends : friends, pending: nextPending, added: res.ok, hadPending: !!entry };
+  }
+  /* 被申请人同意：把申请人加入本地好友，备注用申请人昵称 */
+  function acceptIncoming(friends, myId, fromId, fromNickname) {
+    var res = addFriend(friends, myId, fromId, cleanNickname(fromNickname, ''));
+    return { friends: res.ok ? res.friends : friends, added: res.ok };
+  }
+  /* 离线队列补发条件：有未发送的申请且对方被探测到在线 */
+  function shouldResend(entry, presenceState) {
+    return !!entry && !entry.sent && presenceState === 'online';
+  }
+
   /* ---- 房间状态（房主权威） ---- */
   function RoomState(code, game, junqiMode, host) {
     this.code = normalizeCode(code);
@@ -181,6 +245,7 @@
 
   /* ---- 协议消息校验 ---- */
   var MSG_TYPES = ['presence-ping', 'presence-ack', 'invite', 'invite-response',
+    'friend-request', 'friend-response', 'friend-removed',
     'room-join', 'room-state', 'room-ready', 'room-start', 'room-leave',
     'room-kick', 'room-error', 'room-closed'];
   function validateMessage(data) {
@@ -194,6 +259,11 @@
         return isValidUserId(data.fromId) && isValidRoomCode(data.roomCode) && !!GAMES[data.game];
       case 'invite-response':
         return typeof data.accepted === 'boolean' && isValidRoomCode(data.roomCode);
+      case 'friend-request':
+      case 'friend-removed':
+        return isValidUserId(data.fromId);
+      case 'friend-response':
+        return isValidUserId(data.fromId) && typeof data.accepted === 'boolean';
       case 'room-state':
         return !!RoomState.fromSnapshot(data.room);
       case 'room-ready':
@@ -240,6 +310,10 @@
     loadProfile: loadProfile, saveProfile: saveProfile,
     loadFriends: loadFriends, saveFriends: saveFriends,
     addFriend: addFriend, removeFriend: removeFriend,
+    loadPending: loadPending, savePending: savePending,
+    requestFriend: requestFriend, cancelRequest: cancelRequest,
+    markRequestSent: markRequestSent, resolveRequest: resolveRequest,
+    acceptIncoming: acceptIncoming, shouldResend: shouldResend,
     RoomState: RoomState, validateMessage: validateMessage,
     buildInvite: buildInvite, gameUrl: gameUrl,
     RECONNECT_DELAYS: RECONNECT_DELAYS, reconnectDelay: reconnectDelay,
@@ -264,13 +338,18 @@
       { urls: 'turns:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
       { urls: 'turn:0.peerjs.com:3478', username: 'peerjs', credential: 'peerjsp' }
     ] } };
-  var APP_VERSION = 'v20261230d'; // 与 index.html 版本标识、资源 ?v= 同步
+  var APP_VERSION = 'v20261231a'; // 与 index.html 版本标识、资源 ?v= 同步
   var PROBE_TIMEOUT = 8000;  // 好友探测超时：跨网建连慢，4 秒常误判离线
   var JOIN_TIMEOUT = 15000;  // 加入房间超时（含 TURN 中继建连）
   var profile = loadProfile(localStorage);
   var friends = loadFriends(localStorage);
+  var pendingRequests = loadPending(localStorage); // 我发出的待处理申请
   var presence = {}; // friendId -> 'online' | 'offline' | 'unknown'
   friends.forEach(function (f) { presence[f.id] = 'unknown'; });
+  pendingRequests.forEach(function (p) { presence[p.id] = 'unknown'; });
+  var incomingRequests = [];   // 收到待我处理的好友申请队列 {msg, conn}
+  var rejectedThisSession = {}; // 本次会话拒绝过的人，不再重复弹窗
+  var sendingRequests = {};    // 正在发送申请的 targetId，防并发重复发
 
   var userPeer = null;        // 我的用户 Peer（好友找我靠它）
   var userPeerReady = false;
@@ -371,6 +450,7 @@
       reconnectAttempt = 0;
       $('btnReconnect').classList.add('hidden');
       setSelfStatus('在线，好友可以邀请你', 'online');
+      flushPendingRequests(); // 补发排队中的好友申请
       refreshPresence();
     });
     peer.on('connection', function (conn) { handleIncoming(conn); });
@@ -426,23 +506,158 @@
       if (!validateMessage(data)) return;
       if (data.type === 'presence-ping') {
         if (conn.open) conn.send({ type: 'presence-ack', userId: profile.id, nickname: profile.nickname });
-        // 顺带把对方标记在线（他在大厅里）
+        // 顺带把对方标记在线（他在大厅里）；若我有排队申请要发给他，立即补发
         if (presence.hasOwnProperty(data.userId)) { presence[data.userId] = 'online'; renderFriends(); }
+        var queued = pendingRequests.filter(function (p) { return p.id === data.userId; })[0];
+        if (shouldResend(queued, 'online')) sendFriendRequest(data.userId);
       } else if (data.type === 'invite') {
         showInvite(data, conn);
+      } else if (data.type === 'friend-request') {
+        handleFriendRequest(data, conn);
+      } else if (data.type === 'friend-response') {
+        handleFriendResponse(data);
+      } else if (data.type === 'friend-removed') {
+        if (friends.some(function (f) { return f.id === data.fromId; })) {
+          friends = removeFriend(friends, data.fromId);
+          saveFriends(localStorage, friends);
+          renderFriends();
+          toast('对方已将你从好友列表删除');
+        }
       }
     });
+  }
+
+  /* ---------- 好友申请制 ---------- */
+  /* 发送一条待处理申请。对方在线：送达后标记 sent 等待回复，回复走
+     同一连接或对方新连接回来；对方不在线/连不通：留在队列（sent=false），
+     对方上线被探测到时自动补发。 */
+  function sendFriendRequest(targetId) {
+    var entry = pendingRequests.filter(function (p) { return p.id === targetId; })[0];
+    if (!entry || entry.sent || sendingRequests[targetId]) return;
+    if (!userPeerReady) { renderFriends(); return; } // 自己上线后 flush 会补发
+    sendingRequests[targetId] = true;
+    var target = userPeerId(targetId);
+    var conn = userPeer.connect(target, { reliable: true, metadata: { kind: 'friend-request' } });
+    var settled = false;
+    function finish(delivered) {
+      if (settled) return;
+      settled = true;
+      delete sendingRequests[targetId];
+      delete pendingProbes[target];
+      pendingRequests = markRequestSent(pendingRequests, targetId, delivered);
+      savePending(localStorage, pendingRequests);
+      presence[targetId] = delivered ? 'online' : 'offline';
+      renderFriends();
+      if (!delivered) try { conn.close(); } catch (e) {}
+    }
+    pendingProbes[target] = {
+      timer: setTimeout(function () { finish(false); }, 10000),
+      resolve: function () { finish(false); } // peer-unavailable：对方不在线
+    };
+    conn.on('open', function () {
+      conn.send({ type: 'friend-request', fromId: profile.id, fromNickname: profile.nickname });
+      clearTimeout(pendingProbes[target] && pendingProbes[target].timer);
+      finish(true);
+      toast('好友申请已发送，等待对方同意');
+    });
+    conn.on('data', function (data) {
+      if (validateMessage(data) && data.type === 'friend-response') {
+        handleFriendResponse(data);
+        try { conn.close(); } catch (e) {}
+      }
+    });
+    conn.on('error', function () { finish(false); });
+  }
+  function flushPendingRequests() {
+    pendingRequests.slice().forEach(function (p) { if (!p.sent) sendFriendRequest(p.id); });
+  }
+  /* 收到好友申请：已是好友自动回同意（帮对方同步）；本次会话拒绝过
+     自动回拒绝不弹窗；重复申请只弹一次（更新为最新连接） */
+  function handleFriendRequest(msg, conn) {
+    if (msg.fromId === profile.id) return;
+    presence[msg.fromId] = 'online';
+    if (friends.some(function (f) { return f.id === msg.fromId; })) {
+      respondFriendRequest(msg, conn, true);
+      return;
+    }
+    if (rejectedThisSession[msg.fromId]) {
+      respondFriendRequest(msg, conn, false);
+      return;
+    }
+    var existing = incomingRequests.filter(function (r) { return r.msg.fromId === msg.fromId; })[0];
+    if (existing) { existing.msg = msg; existing.conn = conn; return; }
+    incomingRequests.push({ msg: msg, conn: conn });
+    showNextFriendRequest();
+  }
+  function showNextFriendRequest() {
+    if (!incomingRequests.length) {
+      $('friend-request-modal').classList.remove('show');
+      return;
+    }
+    var msg = incomingRequests[0].msg;
+    $('friendRequestText').textContent = (msg.fromNickname || '棋手') + '（ID：' + msg.fromId +
+      '）想加你为好友，同意后你们会自动互加好友。';
+    $('friend-request-modal').classList.add('show');
+  }
+  function respondFriendRequest(msg, conn, accepted) {
+    var payload = { type: 'friend-response', fromId: profile.id, fromNickname: profile.nickname, accepted: accepted };
+    if (conn && conn.open) { conn.send(payload); return; }
+    // 原连接已断：新开连接回给申请人
+    if (!userPeerReady) return;
+    var back = userPeer.connect(userPeerId(msg.fromId), { reliable: true, metadata: { kind: 'friend-response' } });
+    back.on('open', function () {
+      back.send(payload);
+      setTimeout(function () { try { back.close(); } catch (e) {} }, 1000);
+    });
+  }
+  function decideFriendRequest(accepted) {
+    var req = incomingRequests.shift();
+    if (!req) return;
+    var msg = req.msg;
+    if (accepted) {
+      var res = acceptIncoming(friends, profile.id, msg.fromId, msg.fromNickname);
+      friends = res.friends;
+      saveFriends(localStorage, friends);
+      presence[msg.fromId] = 'online';
+      // 若我也向对方发过申请，一并清除（已互加）
+      pendingRequests = cancelRequest(pendingRequests, msg.fromId);
+      savePending(localStorage, pendingRequests);
+      toast('已同意，你们现在是好友了');
+    } else {
+      rejectedThisSession[msg.fromId] = true;
+      toast('已拒绝对方的好友申请');
+    }
+    respondFriendRequest(msg, req.conn, accepted);
+    renderFriends();
+    showNextFriendRequest();
+  }
+  /* 申请人收到回复 */
+  function handleFriendResponse(data) {
+    var res = resolveRequest(friends, pendingRequests, profile.id, data.fromId, data.accepted, data.fromNickname);
+    if (!res.hadPending && !data.accepted) return; // 无对应申请的拒绝忽略
+    friends = res.friends;
+    pendingRequests = res.pending;
+    saveFriends(localStorage, friends);
+    savePending(localStorage, pendingRequests);
+    if (data.accepted) {
+      presence[data.fromId] = 'online';
+      toast('对方同意了好友申请，你们现在是好友了');
+      refreshPresence();
+    } else {
+      toast('对方拒绝了好友申请');
+    }
+    renderFriends();
   }
 
   /* ---------- 好友列表与在线状态 ---------- */
   function friendLabel(f) { return f.remark || f.id; }
   function renderFriends() {
     var list = $('friendList');
-    if (!friends.length) {
-      list.innerHTML = '<p class="social-empty">还没有好友。把你的 ID 码发给朋友，或输入朋友的 ID 码添加。</p>';
-      return;
+    var html = '';
+    if (!friends.length && !pendingRequests.length) {
+      html = '<p class="social-empty">还没有好友。把你的 ID 码发给朋友，或输入朋友的 ID 码发送好友申请，对方同意后自动互加。</p>';
     }
-    list.innerHTML = friends.map(function (f) {
+    html += friends.map(function (f) {
       var st = presence[f.id] || 'unknown';
       var stText = st === 'online' ? '在线' : st === 'offline' ? '离线' : st === 'checking' ? '检测中…' : '未知';
       var inviteBtn = (room && room.role === 'host')
@@ -455,12 +670,41 @@
         '<button class="mini-btn danger" data-remove-friend="' + f.id + '">删除</button>' +
         '</div>';
     }).join('');
+    if (pendingRequests.length) {
+      html += '<p class="social-hint">待处理申请</p>' + pendingRequests.map(function (p) {
+        var stText = p.sent ? '已发送，等待对方同意' : '对方不在线，上线后自动发送';
+        return '<div class="friend-row">' +
+          '<span class="presence-dot unknown"></span>' +
+          '<span class="friend-name">' + esc(p.remark || p.id) + '</span>' +
+          '<span class="friend-id">' + p.id + ' · ' + stText + '</span>' +
+          '<button class="mini-btn danger" data-cancel-request="' + p.id + '">撤销申请</button>' +
+          '</div>';
+      }).join('');
+    }
+    list.innerHTML = html;
     list.querySelectorAll('[data-remove-friend]').forEach(function (btn) {
       btn.addEventListener('click', function () {
-        friends = removeFriend(friends, btn.dataset.removeFriend);
+        var fid = btn.dataset.removeFriend;
+        friends = removeFriend(friends, fid);
         saveFriends(localStorage, friends);
         renderFriends();
-        toast('已删除好友');
+        // 对方在线时同步删除；不在线则对方列表仍保留（无后端无法同步）
+        if (userPeerReady) {
+          var conn = userPeer.connect(userPeerId(fid), { reliable: true, metadata: { kind: 'friend-removed' } });
+          conn.on('open', function () {
+            conn.send({ type: 'friend-removed', fromId: profile.id });
+            setTimeout(function () { try { conn.close(); } catch (e) {} }, 1000);
+          });
+        }
+        toast('已删除好友（对方在线时会同步删除，不在线时对方列表仍保留）');
+      });
+    });
+    list.querySelectorAll('[data-cancel-request]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        pendingRequests = cancelRequest(pendingRequests, btn.dataset.cancelRequest);
+        savePending(localStorage, pendingRequests);
+        renderFriends();
+        toast('已撤销好友申请');
       });
     });
     list.querySelectorAll('[data-invite]').forEach(function (btn) {
@@ -499,9 +743,11 @@
     });
   }
   function refreshPresence(manual) {
-    if (probing || !userPeerReady || !friends.length) return;
+    // 探测对象含待申请的人：探测到在线就自动补发排队的申请
+    var targets = friends.concat(pendingRequests.filter(function (p) { return !p.sent; }));
+    if (probing || !userPeerReady || !targets.length) return;
     probing = true;
-    var queue = friends.slice();
+    var queue = targets.slice();
     var reasons = {};
     (function next() {
       var f = queue.shift();
@@ -521,6 +767,8 @@
         presence[f.id] = r.ok ? 'online' : 'offline';
         if (!r.ok) reasons[r.reason] = true;
         renderFriends();
+        var queued = pendingRequests.filter(function (p) { return p.id === f.id; })[0];
+        if (shouldResend(queued, presence[f.id])) sendFriendRequest(f.id);
         next();
       });
     })();
@@ -980,17 +1228,24 @@
     });
 
     $('btnAddFriend').addEventListener('click', function () {
-      var res = addFriend(friends, profile.id, $('friendIdInput').value, $('friendRemarkInput').value);
+      var res = requestFriend(friends, pendingRequests, profile.id,
+        $('friendIdInput').value, $('friendRemarkInput').value);
       if (!res.ok) { toast(res.error); return; }
-      friends = res.friends;
-      saveFriends(localStorage, friends);
-      presence[friends[friends.length - 1].id] = 'unknown';
+      pendingRequests = res.pending;
+      savePending(localStorage, pendingRequests);
+      presence[res.targetId] = 'unknown';
       $('friendIdInput').value = '';
       $('friendRemarkInput').value = '';
       renderFriends();
-      toast('好友已添加');
-      refreshPresence();
+      if (userPeerReady) {
+        toast('正在发送好友申请…');
+        sendFriendRequest(res.targetId);
+      } else {
+        toast('你还没上线，申请已排队，上线后自动发送');
+      }
     });
+    $('btnAcceptFriendRequest').addEventListener('click', function () { decideFriendRequest(true); });
+    $('btnRejectFriendRequest').addEventListener('click', function () { decideFriendRequest(false); });
     $('btnRefreshPresence').addEventListener('click', function () {
       toast('正在检测好友在线状态（每人最多约 8 秒）…');
       refreshPresence(true);
