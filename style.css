@@ -1318,6 +1318,8 @@ html, body {
 .presence-dot.online { background: var(--success); box-shadow: 0 0 6px var(--success); }
 .presence-dot.offline { background: var(--danger); }
 .presence-dot.unknown { background: var(--text-muted); }
+.presence-dot.checking { background: #e0a800; animation: presence-pulse 0.8s ease-in-out infinite alternate; }
+@keyframes presence-pulse { from { opacity: 0.35; } to { opacity: 1; } }
 .mini-btn {
   background: var(--bg-elevated);
   border: 1px solid var(--border);

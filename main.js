@@ -249,9 +249,24 @@
   if (typeof document === 'undefined') return;
 
   /* ================= 大厅界面与网络 ================= */
-  /* PeerJS 官方云（0.peerjs.com）：原 peerjs.92k.de 已不可达导致一直上线失败。
-     所有页面必须用同一配置（不传 host 即官方云），否则跨页/跨设备连不上。 */
-  var PEER_OPTS = { debug: 1 };
+  /* PeerJS 官方云信令（0.peerjs.com，不传 host）+ ICE 配置，四页面必须完全一致，
+       否则跨页/跨设备连不上。STUN 多备；TURN 兜底 NAT 打不通（校园网/移动网/
+       对称 NAT 常见，只有 STUN 时数据通道建不起来）：Open Relay Project 公共免费
+       TURN（openrelayproject 公共凭据），可能限速或不稳定，另保留 PeerJS 官方
+       TURN 作备。棋类数据量小，公共 TURN 足够。 */
+  var PEER_OPTS = { debug: 1, config: { iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' },
+      { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+      { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+      { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
+      { urls: 'turns:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
+      { urls: 'turn:0.peerjs.com:3478', username: 'peerjs', credential: 'peerjsp' }
+    ] } };
+  var APP_VERSION = 'v20261230d'; // 与 index.html 版本标识、资源 ?v= 同步
+  var PROBE_TIMEOUT = 8000;  // 好友探测超时：跨网建连慢，4 秒常误判离线
+  var JOIN_TIMEOUT = 15000;  // 加入房间超时（含 TURN 中继建连）
   var profile = loadProfile(localStorage);
   var friends = loadFriends(localStorage);
   var presence = {}; // friendId -> 'online' | 'offline' | 'unknown'
@@ -271,12 +286,12 @@
 
   function $(id) { return document.getElementById(id); }
   var toastTimer = null;
-  function toast(msg) {
+  function toast(msg, ms) {
     var el = $('lobbyToast');
     el.textContent = msg;
     el.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { el.classList.remove('show'); }, 3200);
+    toastTimer = setTimeout(function () { el.classList.remove('show'); }, ms || 3200);
   }
   function copyText(text, okMsg) {
     function done() { toast(okMsg || '已复制'); }
@@ -391,7 +406,7 @@
           var p = pendingProbes[target];
           delete pendingProbes[target];
           clearTimeout(p.timer);
-          p.resolve(false);
+          p.resolve('unavailable');
         }
       } else {
         // network/server-error/socket-error 等：无论是否曾上线都走退避重连
@@ -429,7 +444,7 @@
     }
     list.innerHTML = friends.map(function (f) {
       var st = presence[f.id] || 'unknown';
-      var stText = st === 'online' ? '在线' : st === 'offline' ? '离线' : '未知';
+      var stText = st === 'online' ? '在线' : st === 'offline' ? '离线' : st === 'checking' ? '检测中…' : '未知';
       var inviteBtn = (room && room.role === 'host')
         ? '<button class="mini-btn accent" data-invite="' + f.id + '">邀请进房</button>' : '';
       return '<div class="friend-row">' +
@@ -453,23 +468,26 @@
     });
   }
 
-  /* 节制地探测好友在线状态：串行、每个 4 秒超时，手动刷新或上线时触发 */
+  /* 节制地探测好友在线状态：串行、每个 8 秒超时，手动刷新或上线时触发。
+     结果区分原因：unavailable=对方不在同一信令服务器（没开大厅/缓存旧版），
+     timeout=信令能找到人但数据通道打不通（多半 NAT/网络问题）。 */
   function probeFriend(friendId) {
     return new Promise(function (resolve) {
-      if (!userPeerReady) return resolve(false);
+      if (!userPeerReady) return resolve({ ok: false, reason: 'self-offline' });
       var target = userPeerId(friendId);
+      if (pendingProbes[target]) return resolve({ ok: false, reason: 'busy' });
       var conn = userPeer.connect(target, { reliable: true, metadata: { kind: 'presence' } });
       var done = false;
-      function finish(ok) {
+      function finish(ok, reason) {
         if (done) return;
         done = true;
         delete pendingProbes[target];
         try { conn.close(); } catch (e) {}
-        resolve(ok);
+        resolve({ ok: ok, reason: reason || (ok ? 'online' : 'timeout') });
       }
       pendingProbes[target] = {
-        resolve: finish,
-        timer: setTimeout(function () { finish(false); }, 4000)
+        resolve: function (reason) { finish(false, reason || 'unavailable'); },
+        timer: setTimeout(function () { finish(false, 'timeout'); }, PROBE_TIMEOUT)
       };
       conn.on('open', function () {
         conn.send({ type: 'presence-ping', userId: profile.id, nickname: profile.nickname });
@@ -477,18 +495,31 @@
       conn.on('data', function (data) {
         if (validateMessage(data) && data.type === 'presence-ack' && data.userId === friendId) finish(true);
       });
-      conn.on('error', function () { finish(false); });
+      conn.on('error', function () { finish(false, 'error'); });
     });
   }
-  function refreshPresence() {
+  function refreshPresence(manual) {
     if (probing || !userPeerReady || !friends.length) return;
     probing = true;
     var queue = friends.slice();
+    var reasons = {};
     (function next() {
       var f = queue.shift();
-      if (!f) { probing = false; renderFriends(); return; }
-      probeFriend(f.id).then(function (ok) {
-        presence[f.id] = ok ? 'online' : 'offline';
+      if (!f) {
+        probing = false;
+        renderFriends();
+        if (manual && reasons.unavailable) {
+          toast('有好友显示离线：对方可能没打开大厅，或开着缓存旧版（不在同一联机服务器）。请双方都按 Ctrl+F5 刷新，确认大厅版本同为 ' + APP_VERSION + ' 再刷新状态', 7000);
+        } else if (manual && (reasons.timeout || reasons.error)) {
+          toast('有好友连不通：多半是网络/NAT 问题。试试换网络、关 VPN，或用手机流量开大厅再测', 7000);
+        }
+        return;
+      }
+      presence[f.id] = 'checking';
+      renderFriends();
+      probeFriend(f.id).then(function (r) {
+        presence[f.id] = r.ok ? 'online' : 'offline';
+        if (!r.ok) reasons[r.reason] = true;
         renderFriends();
         next();
       });
@@ -508,9 +539,9 @@
       settled = true;
       presence[friendId] = 'offline';
       renderFriends();
-      toast('好友不在线或没回应，可复制房间码 ' + room.state.code + ' 手动发给对方');
+      toast('邀请没送达：网络可能打不通（换网络/关 VPN/手机流量试试），也可复制房间码 ' + room.state.code + ' 手动发给对方', 6000);
       try { conn.close(); } catch (e) {}
-    }, 12000);
+    }, 15000);
     pendingProbes[target] = {
       timer: timer,
       resolve: function () { // peer-unavailable
@@ -519,7 +550,7 @@
         clearTimeout(timer);
         presence[friendId] = 'offline';
         renderFriends();
-        toast('好友不在线（没打开大厅），可复制房间码 ' + room.state.code + ' 手动发给对方');
+        toast('好友不在线：没打开大厅，或开着缓存旧版。请对方 Ctrl+F5 刷新确认版本 ' + APP_VERSION + '；也可复制房间码 ' + room.state.code + ' 手动发', 6000);
       }
     };
     conn.on('open', function () {
@@ -685,28 +716,38 @@
     var target = roomPeerId(code);
     var joined = false;
     var conn = null;
-    var timer = setTimeout(function () {
-      if (!joined) {
-        toast('没找到这个房间：房间码不对，或房主已离线/关闭房间');
-        if (conn) { try { conn.close(); } catch (e) {} }
+    var connOpened = false; // 数据通道已通但房主没回 room-state，与完全连不上分开提示
+    var joinSettled = false;
+    function joinFail(reason) {
+      if (joined || joinSettled) return;
+      joinSettled = true;
+      clearTimeout(timer);
+      delete pendingProbes[target];
+      if (reason === 'unavailable') {
+        toast('没找到这个房间：房间码不对、房主已关闭房间，或双方版本不一致（旧版在另一联机服务器）。请双方 Ctrl+F5 刷新，确认大厅版本同为 ' + APP_VERSION + '，再核对房间码', 8000);
+      } else if (connOpened) {
+        toast('已连上房主但房间没响应：房主可能开着旧版页面，请房主 Ctrl+F5 刷新后重新创建房间', 7000);
+      } else {
+        toast('加入房间超时：网络打不通（NAT 问题）。试试换网络、关 VPN，或用手机流量；也确认双方版本同为 ' + APP_VERSION, 8000);
       }
-    }, 12000);
+      if (conn) { try { conn.close(); } catch (e) {} }
+    }
+    var timer = setTimeout(function () { joinFail('timeout'); }, JOIN_TIMEOUT);
     pendingProbes[target] = {
       timer: timer,
-      resolve: function () {
-        if (joined) return;
-        clearTimeout(timer);
-        toast('没找到这个房间：房间码不对，或房主已离线/关闭房间');
-      }
+      resolve: function () { joinFail('unavailable'); }
     };
     function wireJoinConn(c) {
       conn = c;
       c.on('open', function () {
+        connOpened = true;
         c.send({ type: 'room-join', userId: profile.id, nickname: profile.nickname });
       });
+      c.on('error', function () { if (!joined) joinFail('error'); });
       c.on('data', function (data) {
         if (!validateMessage(data)) return;
         if (data.type === 'room-error') {
+          joinSettled = true;
           clearTimeout(timer);
           delete pendingProbes[target];
           toast(data.message);
@@ -951,8 +992,8 @@
       refreshPresence();
     });
     $('btnRefreshPresence').addEventListener('click', function () {
-      toast('正在刷新好友在线状态…');
-      refreshPresence();
+      toast('正在检测好友在线状态（每人最多约 8 秒）…');
+      refreshPresence(true);
     });
 
     // 游戏卡片
