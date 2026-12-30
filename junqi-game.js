@@ -1259,7 +1259,9 @@ if (typeof document !== 'undefined') {
     chip.addEventListener('click', () => {
       if (mode === 'online') return;
       if (chip.dataset.opponent === 'online') {
-        toast('联机请从大厅点军棋“联机”创建/加入房间');
+        modeSubEl.textContent = '🌐 联机要从大厅进：点军棋“联机”创建房间，把房间码发给朋友，全员准备后开始。正在带你去大厅…';
+        toast('联机请从大厅创建/加入房间，正在跳转…');
+        setTimeout(() => { location.href = 'index.html#room-junqi'; }, 900);
         return;
       }
       mode = chip.dataset.opponent;
@@ -1418,7 +1420,7 @@ if (typeof document !== 'undefined') {
       btnModeStart.textContent = '请返回大厅重新联机';
       return;
     }
-    peer = new Peer(myId, { host: 'peerjs.92k.de', port: 443, secure: true });
+    peer = new Peer(myId); // PeerJS 官方云，与大厅同一服务器
     peer.on('open', () => {
       if (isHost) {
         peer.on('connection', connection => {

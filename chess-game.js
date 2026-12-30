@@ -448,11 +448,7 @@ function initOnline() {
     return;
   }
 
-  peer = new Peer(myId, {
-    host: 'peerjs.92k.de',
-    port: 443,
-    secure: true
-  });
+  peer = new Peer(myId); // PeerJS 官方云，与大厅同一服务器
 
   peer.on('open', () => {
     if (isHost) {
@@ -466,6 +462,7 @@ function initOnline() {
     }
   });
 
+  peer.on('disconnected', () => { if (peer && !peer.destroyed) peer.reconnect(); });
   peer.on('error', (err) => {
     console.error('Peer error:', err);
   });

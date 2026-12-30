@@ -225,6 +225,13 @@
     return url;
   }
 
+  /* 重连退避：2s/5s/10s/20s，之后保持 20s；成功上线后计数清零 */
+  var RECONNECT_DELAYS = [2000, 5000, 10000, 20000];
+  function reconnectDelay(attempt) {
+    var i = Math.max(0, Math.min(attempt, RECONNECT_DELAYS.length - 1));
+    return RECONNECT_DELAYS[i];
+  }
+
   var core = {
     USER_PREFIX: USER_PREFIX, ROOM_PREFIX: ROOM_PREFIX,
     generateCode: generateCode, normalizeCode: normalizeCode,
@@ -235,13 +242,16 @@
     addFriend: addFriend, removeFriend: removeFriend,
     RoomState: RoomState, validateMessage: validateMessage,
     buildInvite: buildInvite, gameUrl: gameUrl,
+    RECONNECT_DELAYS: RECONNECT_DELAYS, reconnectDelay: reconnectDelay,
     GAMES: GAMES, JUNQI_MODES: JUNQI_MODES, ROOM_MAX: ROOM_MAX
   };
   if (typeof module !== 'undefined' && module.exports) { module.exports = core; }
   if (typeof document === 'undefined') return;
 
   /* ================= 大厅界面与网络 ================= */
-  var PEER_OPTS = { host: 'peerjs.92k.de', port: 443, secure: true, debug: 1 };
+  /* PeerJS 官方云（0.peerjs.com）：原 peerjs.92k.de 已不可达导致一直上线失败。
+     所有页面必须用同一配置（不传 host 即官方云），否则跨页/跨设备连不上。 */
+  var PEER_OPTS = { debug: 1 };
   var profile = loadProfile(localStorage);
   var friends = loadFriends(localStorage);
   var presence = {}; // friendId -> 'online' | 'offline' | 'unknown'
@@ -254,6 +264,10 @@
   var currentGame = 'junqi';  // 点卡片“联机”时预选的游戏
   var pendingInvite = null;   // 收到的邀请 {msg, conn}
   var probing = false;
+  var reconnectAttempt = 0;   // 已连续失败次数，成功上线清零
+  var reconnectTimer = null;
+  var openTimer = null;       // 上线超时看门狗
+  var duplicateTab = false;   // BroadcastChannel 检测到同浏览器另一大厅标签页
 
   function $(id) { return document.getElementById(id); }
   var toastTimer = null;
@@ -295,34 +309,82 @@
     $('selfStatusText').textContent = text;
   }
 
+  function scheduleReconnect(reason) {
+    if (reconnectTimer) return;
+    var delay = reconnectDelay(reconnectAttempt);
+    reconnectAttempt++;
+    setSelfStatus('离线，' + Math.round(delay / 1000) + ' 秒后自动重连（第 ' +
+      reconnectAttempt + ' 次）' + (reason ? '：' + reason : ''), 'offline');
+    $('btnReconnect').classList.remove('hidden');
+    reconnectTimer = setTimeout(function () {
+      reconnectTimer = null;
+      initUserPeer();
+    }, delay);
+  }
+
   function initUserPeer() {
     if (typeof Peer === 'undefined') {
-      setSelfStatus('联机组件未加载（网络问题），好友/房间暂不可用', 'offline');
+      setSelfStatus('联机组件未加载（网络问题），好友/房间暂不可用；刷新页面重试', 'offline');
+      $('btnReconnect').classList.remove('hidden');
       return;
     }
-    if (userPeer) { try { userPeer.destroy(); } catch (e) {} }
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (openTimer) { clearTimeout(openTimer); openTimer = null; }
+    if (userPeer) { try { userPeer.destroy(); } catch (e) {} userPeer = null; }
     userPeerReady = false;
-    setSelfStatus('正在上线…', 'unknown');
-    userPeer = new Peer(userPeerId(profile.id), PEER_OPTS);
-    userPeer.on('open', function () {
+    setSelfStatus(reconnectAttempt ? '正在重连（第 ' + reconnectAttempt + ' 次）…' : '正在上线…', 'unknown');
+    var peer;
+    try {
+      peer = new Peer(userPeerId(profile.id), PEER_OPTS);
+    } catch (e) {
+      scheduleReconnect(e.message);
+      return;
+    }
+    userPeer = peer;
+    // 看门狗：12 秒没 open 就判定服务器不可达，销毁重连，避免永远卡在“正在上线”
+    openTimer = setTimeout(function () {
+      if (userPeer === peer && !userPeerReady) {
+        try { peer.destroy(); } catch (e) {}
+        if (userPeer === peer) userPeer = null;
+        scheduleReconnect('联机服务器无响应');
+      }
+    }, 12000);
+    peer.on('open', function () {
+      if (userPeer !== peer) return;
+      if (openTimer) { clearTimeout(openTimer); openTimer = null; }
       userPeerReady = true;
+      reconnectAttempt = 0;
+      $('btnReconnect').classList.add('hidden');
       setSelfStatus('在线，好友可以邀请你', 'online');
       refreshPresence();
     });
-    userPeer.on('connection', function (conn) { handleIncoming(conn); });
-    userPeer.on('disconnected', function () {
+    peer.on('connection', function (conn) { handleIncoming(conn); });
+    peer.on('disconnected', function () {
+      if (userPeer !== peer) return;
+      var wasReady = userPeerReady;
       userPeerReady = false;
+      // 先试 PeerJS 自带 reconnect（保留 ID）；5 秒没恢复就整 Peer 重建走退避
       setSelfStatus('连接中断，正在重连…', 'unknown');
-      if (userPeer && !userPeer.destroyed) userPeer.reconnect();
+      try { peer.reconnect(); } catch (e) {}
+      setTimeout(function () {
+        if (userPeer === peer && !userPeerReady && !peer.destroyed) {
+          try { peer.destroy(); } catch (e) {}
+          if (userPeer === peer) userPeer = null;
+          scheduleReconnect(wasReady ? '连接中断' : '上线未完成');
+        }
+      }, 5000);
     });
-    userPeer.on('error', function (err) {
+    peer.on('error', function (err) {
       console.error('User peer error:', err);
+      if (userPeer !== peer) return;
       if (err.type === 'unavailable-id') {
+        // ID 被占：自动重试无用，等用户关掉另一处后手动重新上线
+        if (openTimer) { clearTimeout(openTimer); openTimer = null; }
         userPeerReady = false;
         setSelfStatus('你的 ID 已在另一标签页/设备上线，好友邀请会发到那边；关掉那边后点“重新上线”', 'offline');
         $('btnReconnect').classList.remove('hidden');
       } else if (err.type === 'peer-unavailable') {
-        // 探测/邀请对方不在线：从错误信息里解析目标 Peer ID
+        // 探测/邀请对方不在线：从错误信息里解析目标 Peer ID，不影响自己在线状态
         var m = /peer\s+(\S+)/i.exec(err.message || '');
         var target = m && m[1];
         if (target && pendingProbes[target]) {
@@ -331,9 +393,14 @@
           clearTimeout(p.timer);
           p.resolve(false);
         }
-      } else if (!userPeerReady) {
-        setSelfStatus('上线失败：' + err.message, 'offline');
-        $('btnReconnect').classList.remove('hidden');
+      } else {
+        // network/server-error/socket-error 等：无论是否曾上线都走退避重连
+        if (openTimer) { clearTimeout(openTimer); openTimer = null; }
+        var wasReady = userPeerReady;
+        userPeerReady = false;
+        try { peer.destroy(); } catch (e) {}
+        if (userPeer === peer) userPeer = null;
+        scheduleReconnect(wasReady ? '连接出错' : '上线失败');
       }
     });
   }
@@ -431,7 +498,7 @@
   /* ---------- 邀请好友 ---------- */
   function inviteFriend(friendId) {
     if (!room || room.role !== 'host') { toast('先创建房间，再邀请好友'); return; }
-    if (!userPeerReady) { toast('你还没上线成功，稍后再试'); return; }
+    if (!userPeerReady) { toast('你还没上线成功，邀请发不出去；可复制房间码 ' + room.state.code + ' 手动发给好友'); return; }
     if (room.state.members.length >= room.state.maxMembers) { toast('房间已满'); return; }
     var target = userPeerId(friendId);
     var conn = userPeer.connect(target, { reliable: true, metadata: { kind: 'invite' } });
@@ -514,7 +581,9 @@
   }
 
   function createRoom() {
-    if (!userPeerReady) { toast('你还没上线成功，等“在线”后再创建房间'); return; }
+    if (typeof Peer === 'undefined') { toast('联机组件未加载，请刷新页面后重试'); return; }
+    // 房间 Peer 独立注册，不等用户 Peer 上线；但邀请好友需要自己在线
+    if (!userPeerReady) toast('提示：你还没上线成功，房间可先创建，邀请好友需等在线');
     if (room) { toast('你已经在房间里了'); return; }
     var game = $('roomGameSelect').value;
     var junqiMode = $('junqiModeSelect').value;
@@ -524,8 +593,15 @@
     var code = generateCode(ROOM_CODE_LEN);
     var roomPeer = new Peer(roomPeerId(code), PEER_OPTS);
     var opened = false;
+    var createTimer = setTimeout(function () {
+      if (!opened) {
+        try { roomPeer.destroy(); } catch (e) {}
+        toast('创建房间超时：联机服务器无响应，请检查网络后点“创建房间”重试');
+      }
+    }, 12000);
     roomPeer.on('open', function () {
       opened = true;
+      clearTimeout(createTimer);
       room = {
         role: 'host',
         state: new RoomState(code, game, junqiMode, { userId: profile.id, nickname: profile.nickname }),
@@ -533,6 +609,9 @@
         conns: {}
       };
       roomPeer.on('connection', handleRoomJoinConn);
+      roomPeer.on('disconnected', function () {
+        if (!roomPeer.destroyed) { try { roomPeer.reconnect(); } catch (e) {} }
+      });
       showRoomStep('lobby');
       renderRoom();
       renderFriends(); // 好友列表出现“邀请进房”
@@ -544,7 +623,10 @@
         try { roomPeer.destroy(); } catch (e) {}
         tryCreateRoom(game, junqiMode, attempt + 1); // 房间码撞了，换一个
       } else if (!opened) {
-        toast('创建房间失败：' + err.message);
+        clearTimeout(createTimer);
+        toast('创建房间失败：' + err.message + '，请点“创建房间”重试');
+      } else {
+        toast('房间连接出错：' + err.message);
       }
     });
   }
@@ -598,17 +680,17 @@
   function joinRoom(codeRaw) {
     var code = normalizeCode(codeRaw);
     if (!isValidRoomCode(code)) { toast('房间码格式不对，应为 6 位字母数字'); return; }
-    if (!userPeerReady) { toast('你还没上线成功，稍后再试'); return; }
+    if (typeof Peer === 'undefined') { toast('联机组件未加载，请刷新页面后重试'); return; }
     if (room) { toast('你已经在房间里了，先离开当前房间'); return; }
     var target = roomPeerId(code);
-    var conn = userPeer.connect(target, { reliable: true, metadata: { kind: 'room-join' } });
     var joined = false;
+    var conn = null;
     var timer = setTimeout(function () {
       if (!joined) {
         toast('没找到这个房间：房间码不对，或房主已离线/关闭房间');
-        try { conn.close(); } catch (e) {}
+        if (conn) { try { conn.close(); } catch (e) {} }
       }
-    }, 8000);
+    }, 12000);
     pendingProbes[target] = {
       timer: timer,
       resolve: function () {
@@ -617,46 +699,72 @@
         toast('没找到这个房间：房间码不对，或房主已离线/关闭房间');
       }
     };
-    conn.on('open', function () {
-      conn.send({ type: 'room-join', userId: profile.id, nickname: profile.nickname });
-    });
-    conn.on('data', function (data) {
-      if (!validateMessage(data)) return;
-      if (data.type === 'room-error') {
-        clearTimeout(timer);
-        delete pendingProbes[target];
-        toast(data.message);
-        try { conn.close(); } catch (e) {}
-      } else if (data.type === 'room-state') {
-        var state = RoomState.fromSnapshot(data.room);
-        if (!state) return;
-        if (!joined) {
-          joined = true;
+    function wireJoinConn(c) {
+      conn = c;
+      c.on('open', function () {
+        c.send({ type: 'room-join', userId: profile.id, nickname: profile.nickname });
+      });
+      c.on('data', function (data) {
+        if (!validateMessage(data)) return;
+        if (data.type === 'room-error') {
           clearTimeout(timer);
           delete pendingProbes[target];
-          room = { role: 'guest', state: state, conn: conn };
-          showRoomStep('lobby');
-          toast('已加入房间 ' + code);
-        } else if (room && room.role === 'guest') {
-          room.state = state;
+          toast(data.message);
+          try { c.close(); } catch (e) {}
+        } else if (data.type === 'room-state') {
+          var state = RoomState.fromSnapshot(data.room);
+          if (!state) return;
+          if (!joined) {
+            joined = true;
+            clearTimeout(timer);
+            delete pendingProbes[target];
+            room = { role: 'guest', state: state, conn: c };
+            showRoomStep('lobby');
+            toast('已加入房间 ' + code);
+          } else if (room && room.role === 'guest') {
+            room.state = state;
+          }
+          renderRoom();
+        } else if (data.type === 'room-start') {
+          startGame(data);
+        } else if (data.type === 'room-kick') {
+          toast('你被房主移出了房间');
+          exitRoomLocal();
+        } else if (data.type === 'room-closed') {
+          toast('房主已关闭房间');
+          exitRoomLocal();
         }
-        renderRoom();
-      } else if (data.type === 'room-start') {
-        startGame(data);
-      } else if (data.type === 'room-kick') {
-        toast('你被房主移出了房间');
-        exitRoomLocal();
-      } else if (data.type === 'room-closed') {
-        toast('房主已关闭房间');
-        exitRoomLocal();
-      }
-    });
-    conn.on('close', function () {
-      if (joined && room && room.role === 'guest' && !room.starting) {
-        toast('与房主的连接已断开');
-        exitRoomLocal();
-      }
-    });
+      });
+      c.on('close', function () {
+        if (joined && room && room.role === 'guest' && !room.starting) {
+          toast('与房主的连接已断开');
+          exitRoomLocal();
+        }
+      });
+    }
+    if (userPeerReady) {
+      wireJoinConn(userPeer.connect(target, { reliable: true, metadata: { kind: 'room-join' } }));
+    } else {
+      // 自己没上线时用临时 Peer 连接房间，不被上线状态卡死
+      // （进游戏页时会用正式 ID 重新注册；好友邀请仍需正式上线）
+      toast('你还没上线成功，正在用临时连接加入房间…');
+      var joinPeer = new Peer(PEER_OPTS);
+      var started = false;
+      joinPeer.on('open', function () {
+        if (started) return;
+        started = true;
+        wireJoinConn(joinPeer.connect(target, { reliable: true, metadata: { kind: 'room-join' } }));
+      });
+      joinPeer.on('error', function (err) {
+        if (err.type === 'peer-unavailable') {
+          var pr = pendingProbes[target];
+          if (pr) { delete pendingProbes[target]; pr.resolve(); }
+        } else if (!joined) {
+          clearTimeout(timer);
+          toast('加入房间失败：' + err.message + '，请重试');
+        }
+      });
+    }
   }
 
   function exitRoomLocal() {
@@ -818,6 +926,7 @@
     });
     $('btnReconnect').addEventListener('click', function () {
       $('btnReconnect').classList.add('hidden');
+      reconnectAttempt = 0;
       initUserPeer();
     });
     $('btnRegenId').addEventListener('click', function () {
@@ -915,6 +1024,27 @@
     });
   }
 
+  /* 同浏览器重复打开大厅检测：同 ID 只能一个标签页在线，提前提醒 */
+  (function detectDuplicateTab() {
+    if (typeof BroadcastChannel === 'undefined') return;
+    var tabId = Math.random().toString(36).slice(2);
+    var ch = new BroadcastChannel('chesslounge-lobby');
+    ch.onmessage = function (ev) {
+      var d = ev.data || {};
+      if (d.tabId === tabId) return;
+      if (d.type === 'hello') {
+        ch.postMessage({ type: 'here', tabId: tabId });
+        toast('检测到另一个大厅标签页：同一 ID 只能一个在线，建议关掉多余标签页');
+      } else if (d.type === 'here' && !duplicateTab) {
+        duplicateTab = true;
+        toast('你已在另一个标签页打开大厅，同一 ID 只能一个在线；请关掉多余标签页后点“重新上线”');
+      }
+    };
+    ch.postMessage({ type: 'hello', tabId: tabId });
+  })();
+
   initUI();
   initUserPeer();
+  // 从军棋页“联机”引导过来：index.html#room-junqi 直接打开房间弹窗
+  if (location.hash === '#room-junqi') openRoomModal('junqi');
 })();
