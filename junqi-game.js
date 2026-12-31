@@ -1674,21 +1674,8 @@ if (typeof document !== 'undefined') {
     conn.on('close', onOnlineDisconnect);
     conn.on('error', onOnlineDisconnect);
   }
-  /* PeerJS 官方云信令（0.peerjs.com，不传 host）+ ICE 配置，四页面必须完全一致，
-       否则跨页/跨设备连不上。STUN 多备；TURN 兜底 NAT 打不通（校园网/移动网/
-       对称 NAT 常见，只有 STUN 时数据通道建不起来）：Open Relay Project 公共免费
-       TURN（openrelayproject 公共凭据），可能限速或不稳定，另保留 PeerJS 官方
-       TURN 作备。棋类数据量小，公共 TURN 足够。 */
-  var PEER_OPTS = { debug: 1, config: { iceServers: [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun1.l.google.com:19302' },
-      { urls: 'stun:stun.cloudflare.com:3478' },
-      { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
-      { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
-      { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
-      { urls: 'turns:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
-      { urls: 'turn:0.peerjs.com:3478', username: 'peerjs', credential: 'peerjsp' }
-    ] } };
+  /* 联机传输走 transport.js（MQTT 多 broker 中继），PEER_OPTS 仅保留兼容占位 */
+  var PEER_OPTS = {};
   function initOnline() {
     const myId = sessionStorage.getItem('peerId');
     connPeerId = sessionStorage.getItem('connPeerId');
