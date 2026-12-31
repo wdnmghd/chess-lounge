@@ -72,7 +72,26 @@ const PST = {
 };
 
 /* ===== Game State ===== */
-let game = new Chess();
+/* chess.js CDN 加载失败时用最小桩渲染初始局面，棋盘不空白（走子不可用并提示） */
+function makeChessStub() {
+  const back = ['r','n','b','q','k','b','n','r'];
+  const board = Array.from({length:8},(_,r)=>Array.from({length:8},(_,c)=>{
+    if (r===0) return {type:back[c],color:'b'};
+    if (r===1) return {type:'p',color:'b'};
+    if (r===6) return {type:'p',color:'w'};
+    if (r===7) return {type:back[c],color:'w'};
+    return null;
+  }));
+  return {
+    board:()=>board, turn:()=>'w', game_over:()=>false, in_checkmate:()=>false,
+    in_draw:()=>false, in_stalemate:()=>false, in_check:()=>false,
+    insufficient_material:()=>false, get:()=>null, moves:()=>[],
+    move:()=>null, undo:()=>null, load:()=>false,
+    fen:()=>'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+  };
+}
+const chessEngineOk = typeof Chess !== 'undefined';
+let game = chessEngineOk ? new Chess() : makeChessStub();
 let boardEl = document.getElementById('chessBoard');
 let selectedSquare = null;
 let validMoves = [];
@@ -93,7 +112,9 @@ gameMode = params.get('mode') || 'local';
 if (gameMode === 'online') {
   isHost = params.get('host') !== 'false';
   playerColor = isHost ? 'w' : 'b';
-  initOnline();
+  flipped = !isHost;
+  /* initOnline 在文件末尾、棋盘渲染之后调用：此处调用会因下方 let 变量
+     （connPeerId/outbox 等）处于暂时性死区抛错，脚本中断、棋盘空白 */
 } else if (gameMode === 'ai') {
   playerColor = 'w';
   const diff = params.get('difficulty') || 'medium';
@@ -502,7 +523,7 @@ function onOnlineData(data) {
     const localVersion = mySeq + expectedSeq - 1;
     const snapVersion = (data.senderSeq || 0) + (data.receivedSeq || 0);
     if (!data.force && !syncPending && snapVersion < localVersion) return;
-    if (game.load(data.fen)) {
+    if (typeof data.fen === 'string' && data.fen.split(' ')[0].replace(/[^a-zA-Z]/g,'').length >= 2 && game.load(data.fen)) {
       moveHistory = (data.history || []).map(san => ({ san }));
       expectedSeq = (data.senderSeq || 0) + 1;
       mySeq = data.receivedSeq || 0;
@@ -536,11 +557,16 @@ function onOnlineData(data) {
     sendOnline({ type: 'move-ack', seq: data.seq, hash: chessHash() });
   }
 }
+let onlineRetryCount = 0;
 function initOnline() {
   const myId = sessionStorage.getItem('peerId');
   connPeerId = sessionStorage.getItem('connPeerId');
   if (!myId || !connPeerId) {
-    alert('联机信息丢失，请返回大厅重新创建房间');
+    document.getElementById('statusText').textContent = '联机信息丢失，请返回大厅重新创建房间（棋盘可查看）';
+    return;
+  }
+  if (typeof Peer === 'undefined') {
+    document.getElementById('statusText').textContent = '联机组件未加载（网络问题），棋盘已显示，请刷新重试联机';
     return;
   }
   peer = new Peer(myId, PEER_OPTS);
@@ -556,6 +582,18 @@ function initOnline() {
   peer.on('disconnected', () => { if (peer && !peer.destroyed) peer.reconnect(); });
   peer.on('error', (err) => {
     console.error('Peer error:', err);
+    if (err.type === 'unavailable-id' && !onlineConnected && onlineRetryCount < 10) {
+      /* 大厅刚释放同一 Peer ID，服务器可能还没注销：稍后重新注册 */
+      onlineRetryCount++;
+      document.getElementById('statusText').textContent = '正在连接…（第 ' + onlineRetryCount + ' 次）';
+      const oldPeer = peer;
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        try { oldPeer.destroy(); } catch (e) {}
+        if (!onlineConnected) initOnline();
+      }, 1500);
+      return;
+    }
     if (err.type === 'peer-unavailable' && !isHost && !onlineConnected) {
       clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(() => {
@@ -593,8 +631,19 @@ function setupOnlineConnection() {
 }
 
 /* ===== Init ===== */
+/* 先渲染棋盘，再初始化联机：连接失败也只影响同步，不影响棋盘显示 */
 renderBoard();
 updateUI();
+if (!chessEngineOk) {
+  document.getElementById('statusText').textContent = '棋盘组件加载失败，已显示初始局面，请刷新页面';
+}
+if (gameMode === 'online') {
+  document.getElementById('statusText').textContent = '联机连接中…你执' + (playerColor === 'w' ? '白' : '黑');
+  try { initOnline(); } catch (e) {
+    console.error('initOnline failed:', e);
+    document.getElementById('statusText').textContent = '联机初始化失败，棋盘已显示，请刷新重试';
+  }
+}
 
 if (gameMode === 'ai' && playerColor === 'b') {
   setTimeout(aiMove, 500);

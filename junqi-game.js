@@ -721,7 +721,7 @@ function serializeSnapshot(board, state) {
   };
 }
 function boardFromSnapshot(snap) {
-  if (!snap || !Array.isArray(snap.pieces) || snap.pieces.length > 50) return null;
+  if (!snap || !Array.isArray(snap.pieces) || snap.pieces.length === 0 || snap.pieces.length > 50) return null; // 空快照不得清空棋盘
   const board = emptyBoard();
   const counts = { red: {}, blue: {} };
   for (const item of snap.pieces) {
@@ -821,6 +821,7 @@ if (typeof document !== 'undefined') {
   let syncPending = false;         // 已请求快照，收到即应用
   let reliableTimers = {};         // start/setup/chaos-board 重发定时器
   let connPeerId = null;           // 对方 Peer ID（客人重连用）
+  let onlineRetryCount = 0;        // unavailable-id 重新注册次数
   let reconnectTimer = null;
 
   /* 选完模式点开始后初始化对局 */
@@ -1314,9 +1315,9 @@ if (typeof document !== 'undefined') {
       return;
     }
     if (!onlineConnected) {
-      modeSubEl.textContent = '🌐 联机连接中…（你执' + (mySide === 'red' ? '红' : '蓝') + '）';
-      btnModeStart.disabled = true;
-      btnModeStart.textContent = '等待连接…';
+      modeSubEl.textContent = '🌐 联机连接中…（你执' + (mySide === 'red' ? '红' : '蓝') + '）可先进入布阵，连接后自动同步';
+      btnModeStart.disabled = false;
+      btnModeStart.textContent = isHost ? '开始对局（连接中）' : '先进入布阵';
     } else if (isHost) {
       modeSubEl.textContent = '🌐 已连接！你是房主（红方，先行），请选择模式后点开始';
       btnModeStart.disabled = false;
@@ -1324,8 +1325,8 @@ if (typeof document !== 'undefined') {
     } else {
       modeSubEl.textContent = '🌐 已连接！你是客人（蓝方），房主选择了「' +
         GAME_MODE_NAME[gameMode] + '」，等待房主开始…';
-      btnModeStart.disabled = true;
-      btnModeStart.textContent = '等待房主开始…';
+      btnModeStart.disabled = false;
+      btnModeStart.textContent = '先进入布阵';
     }
   }
   document.querySelectorAll('.mode-card').forEach(card =>
@@ -1350,8 +1351,8 @@ if (typeof document !== 'undefined') {
   document.querySelectorAll('[data-difficulty]').forEach(chip =>
     chip.addEventListener('click', () => { difficulty = chip.dataset.difficulty; syncModeSelect(); }));
   btnModeStart.addEventListener('click', () => {
-    if (mode === 'online') {
-      if (!isHost || !onlineConnected) return;
+    if (mode === 'online' && isHost) {
+      /* 未连接也可先进入布阵：start 消息排队，连接 open 后补发 */
       gameId++;
       mySeq = 0;
       seqGuard = createSeqGuard(1);
@@ -1473,6 +1474,8 @@ if (typeof document !== 'undefined') {
       toast('棋盘已同步' + (turn === mySide ? '，轮到你走棋' : ''));
     } else {
       phase = snap.phase || 'setup';
+      busy = false;
+      setupPanel.style.display = gameMode === 'chaos' ? 'none' : '';
     }
     render();
     sendOnline({ type: 'snapshot-ack', gid: gameId, hash: currentHash() });
@@ -1491,7 +1494,12 @@ if (typeof document !== 'undefined') {
     if (data.type === 'start') {
       if (isHost) return;
       sendOnline({ type: 'start-ack', gid: data.gid });
-      if (data.gid === gameId && phase !== 'select') return; // 重发去重
+      if (phase !== 'select') {
+        /* 已先进入布阵：只同步局号/模式，不重置棋盘 */
+        gameId = data.gid;
+        if (['chaos', 'open'].includes(data.gameMode)) gameMode = data.gameMode;
+        return;
+      }
       gameId = data.gid;
       gameMode = ['chaos', 'open'].includes(data.gameMode) ? data.gameMode : 'default';
       mySeq = 0;
@@ -1685,9 +1693,11 @@ if (typeof document !== 'undefined') {
     const myId = sessionStorage.getItem('peerId');
     connPeerId = sessionStorage.getItem('connPeerId');
     if (!myId || !connPeerId || typeof Peer === 'undefined') {
-      modeSubEl.textContent = '🌐 联机信息丢失，请从大厅重新联机进入';
-      btnModeStart.disabled = true;
-      btnModeStart.textContent = '请返回大厅重新联机';
+      modeSubEl.textContent = typeof Peer === 'undefined'
+        ? '🌐 联机组件未加载（网络问题），可先进入布阵，刷新后再联机'
+        : '🌐 联机信息丢失，请从大厅重新联机进入（可先进入布阵查看棋盘）';
+      btnModeStart.disabled = false;
+      btnModeStart.textContent = '先进入布阵';
       return;
     }
     peer = new Peer(myId, PEER_OPTS); // 官方云 + ICE/TURN，与大厅同一配置
@@ -1707,6 +1717,18 @@ if (typeof document !== 'undefined') {
     peer.on('disconnected', () => { if (peer && !peer.destroyed) peer.reconnect(); });
     peer.on('error', err => {
       console.error('Peer error:', err);
+      if (err.type === 'unavailable-id' && !onlineConnected && onlineRetryCount < 10) {
+        /* 大厅刚释放同一 Peer ID，服务器可能还没注销：稍后重新注册 */
+        onlineRetryCount++;
+        modeSubEl.textContent = '🌐 正在连接…（第 ' + onlineRetryCount + ' 次）';
+        const oldPeer = peer;
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(() => {
+          try { oldPeer.destroy(); } catch (e) {}
+          if (!onlineConnected) initOnline();
+        }, 1500);
+        return;
+      }
       if (err.type === 'peer-unavailable' && !isHost && !onlineConnected) {
         // 房主 peer 可能还没上线，稍后重试连接而不是直接失败
         clearTimeout(reconnectTimer);

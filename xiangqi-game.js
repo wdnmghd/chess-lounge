@@ -45,7 +45,9 @@ gameMode = params.get('mode') || 'local';
 if (gameMode === 'online') {
   isHost = params.get('host') !== 'false';
   playerColor = isHost ? 'r' : 'b';
-  initOnline();
+  flipped = !isHost;
+  /* initOnline 在文件末尾、棋盘渲染之后调用：此处调用会因下方 let 变量
+     （connPeerId/outbox 等）处于暂时性死区抛错，脚本中断、棋盘空白 */
 } else if (gameMode === 'ai') {
   playerColor = 'r';
   const diff = params.get('difficulty') || 'medium';
@@ -809,7 +811,10 @@ function onOnlineData(data) {
     const localVersion = mySeq + expectedSeq - 1;
     const snapVersion = (data.senderSeq || 0) + (data.receivedSeq || 0);
     if (!data.force && !syncPending && snapVersion < localVersion) return;
-    if (Array.isArray(data.board) && data.board.length === 10) {
+    const snapPieces = Array.isArray(data.board)
+      ? data.board.reduce((n,row)=>n+(Array.isArray(row)?row.filter(x=>x).length:0),0) : 0;
+    if (Array.isArray(data.board) && data.board.length === 10 &&
+        data.board.every(row => Array.isArray(row) && row.length === 9) && snapPieces >= 2) {
       board = data.board.map(row => row.slice());
       currentTurn = data.currentTurn === 'b' ? 'b' : 'r';
       gameOver = !!data.gameOver;
@@ -848,11 +853,16 @@ function onOnlineData(data) {
     sendOnline({ type: 'move-ack', seq: data.seq, hash: xiangqiHash() });
   }
 }
+let onlineRetryCount = 0;
 function initOnline() {
   const myId = sessionStorage.getItem('peerId');
   connPeerId = sessionStorage.getItem('connPeerId');
   if (!myId || !connPeerId) {
-    alert('联机信息丢失');
+    document.getElementById('statusText').textContent = '联机信息丢失，请返回大厅重新创建房间（棋盘可查看）';
+    return;
+  }
+  if (typeof Peer === 'undefined') {
+    document.getElementById('statusText').textContent = '联机组件未加载（网络问题），棋盘已显示，请刷新重试联机';
     return;
   }
   peer = new Peer(myId, PEER_OPTS);
@@ -868,6 +878,17 @@ function initOnline() {
   peer.on('disconnected', () => { if (peer && !peer.destroyed) peer.reconnect(); });
   peer.on('error', (err) => {
     console.error('Peer error:', err);
+    if (err.type === 'unavailable-id' && !onlineConnected && onlineRetryCount < 10) {
+      onlineRetryCount++;
+      document.getElementById('statusText').textContent = '正在连接…（第 ' + onlineRetryCount + ' 次）';
+      const oldPeer = peer;
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        try { oldPeer.destroy(); } catch (e) {}
+        if (!onlineConnected) initOnline();
+      }, 1500);
+      return;
+    }
     if (err.type === 'peer-unavailable' && !isHost && !onlineConnected) {
       clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(() => {
@@ -905,8 +926,16 @@ function setupConnection() {
 }
 
 /* ===== Init ===== */
+/* 先渲染棋盘，再初始化联机：连接失败也只影响同步，不影响棋盘显示 */
 renderBoard();
 updateUI();
+if (gameMode === 'online') {
+  document.getElementById('statusText').textContent = '联机连接中…你执' + (playerColor === 'r' ? '红' : '黑');
+  try { initOnline(); } catch (e) {
+    console.error('initOnline failed:', e);
+    document.getElementById('statusText').textContent = '联机初始化失败，棋盘已显示，请刷新重试';
+  }
+}
 
 if (gameMode === 'ai' && playerColor === 'b') {
   setTimeout(aiMove, 500);

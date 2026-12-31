@@ -338,7 +338,7 @@
       { urls: 'turns:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
       { urls: 'turn:0.peerjs.com:3478', username: 'peerjs', credential: 'peerjsp' }
     ] } };
-  var APP_VERSION = 'v20261231d'; // 与 index.html 版本标识、资源 ?v= 同步
+  var APP_VERSION = 'v20261231e'; // 与 index.html 版本标识、资源 ?v= 同步
   var PROBE_TIMEOUT = 8000;  // 好友探测超时：跨网建连慢，4 秒常误判离线
   var JOIN_TIMEOUT = 15000;  // 加入房间超时（含 TURN 中继建连）
   var profile = loadProfile(localStorage);
@@ -1196,7 +1196,7 @@
       if (room && room.roomPeer) { try { room.roomPeer.destroy(); } catch (e) {} }
       if (userPeer) { try { userPeer.destroy(); } catch (e) {} }
       window.location.href = gameUrl(msg.game, isHost, msg.junqiMode);
-    }, 400);
+    }, 1200);
   }
 
   /* ---------- 界面事件 ---------- */
