@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>军棋 — Chess Lounge</title>
-  <link rel="stylesheet" href="style.css?v=20261231f">
+  <link rel="stylesheet" href="style.css?v=20261231g">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   <style>
@@ -109,6 +109,7 @@
         </div>
 
         <div class="game-controls">
+          <button id="btnUndo" style="display:none">悔棋</button>
           <button id="btnResign">认输</button>
           <button id="btnReset">重新开始</button>
           <button onclick="location.href='index.html'">返回大厅</button>
@@ -120,6 +121,7 @@
           <p>公路走一格，行营可斜走且里面的棋子不可被攻击；铁路上可直行任意格，工兵可在铁路上拐弯。山界只有左、中、右三列可通过。进入大本营的棋子不能再移动。</p>
           <p><b>混乱战斗</b>：50 子随机散布全盘（含行营/大本营）全部扣着，轮流翻开任意一枚（翻开后归其颜色方），或移动己方已翻开的棋子；可攻击未翻开的棋子，但可能误伤友军。地雷/军旗翻开后可移动（不能主动攻击），进入大本营不冻结。夺旗或对方无行动可走判胜，连续 70 步无吃子判和。</p>
           <p><b>全面战斗</b>：布阵同默认模式，开局后双方全部明示。</p>
+          <p><b>联机悔棋/投降</b>：点悔棋需对方同意（25 秒未回应默认拒绝，被拒后 1 分钟内不能再申请）；投降同样需对方同意，开局 2 分钟后才能申请，被拒后冷却 2 分钟。</p>
           <p><b>联机</b>：大厅点军棋“联机”，一人创建房间把连接码发给朋友，另一人输入连接码加入。房主（红方）选择模式并开始，客人（蓝方）等待即可；默认/全面模式各自布阵，双方都点“完成布阵”后开局，红方先行。</p>
         </details>
       </aside>
@@ -186,7 +188,8 @@
     </div>
   </div>
 
-  <script src="transport.js?v=20261231f"></script>
-  <script src="junqi-game.js?v=20261231f"></script>
+  <script src="transport.js?v=20261231g"></script>
+  <script src="online-requests.js?v=20261231g"></script>
+  <script src="junqi-game.js?v=20261231g"></script>
 </body>
 </html>

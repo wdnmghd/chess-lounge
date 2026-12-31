@@ -1373,3 +1373,35 @@ html, body {
   .social-section { grid-template-columns: 1fr; padding: 0 16px; }
   .nav { padding: 16px 20px; }
 }
+
+/* 联机悔棋/投降申请弹窗（非阻塞底部卡片，可直接走棋使申请作废） */
+.online-request-modal {
+  position: fixed; left: 0; right: 0; bottom: 18px; z-index: 130;
+  display: flex; justify-content: center; pointer-events: none;
+  opacity: 0; transform: translateY(12px); transition: all 0.25s;
+}
+.online-request-modal.show { opacity: 1; transform: translateY(0); }
+.online-request-card {
+  pointer-events: auto; width: min(92vw, 360px); text-align: center;
+  background: rgba(24, 24, 34, 0.97); border: 1px solid var(--accent);
+  border-radius: 14px; padding: 16px 18px; box-shadow: var(--shadow, 0 12px 40px rgba(0,0,0,0.5));
+}
+.online-request-title { font-size: 1.05rem; font-weight: 700; color: var(--text-primary); }
+.online-request-count { font-size: 1.6rem; font-weight: 700; color: var(--accent); margin: 6px 0 4px; }
+.online-request-bar { height: 6px; border-radius: 3px; background: rgba(255,255,255,0.12); overflow: hidden; margin-bottom: 14px; }
+.online-request-bar span { display: block; height: 100%; background: var(--accent); transition: width 0.2s linear; }
+.online-request-btns { display: flex; gap: 10px; }
+.online-request-btns button {
+  flex: 1; padding: 11px 0; border-radius: 8px; font-size: 1rem; font-weight: 600;
+  cursor: pointer; font-family: inherit; border: 1px solid var(--accent);
+}
+.online-request-accept { background: var(--accent); color: var(--bg-deep, #14141c); }
+.online-request-reject { background: transparent; color: var(--accent); }
+.online-request-hint { margin-top: 10px; font-size: 0.75rem; color: var(--text-secondary); }
+.online-request-toast {
+  position: fixed; left: 50%; top: 16%; transform: translateX(-50%) translateY(-8px);
+  background: rgba(24, 24, 34, 0.94); border: 1px solid var(--accent); color: var(--text-primary);
+  padding: 12px 22px; border-radius: 12px; font-size: 0.95rem; font-weight: 600; z-index: 131;
+  opacity: 0; pointer-events: none; transition: all 0.25s; max-width: 90vw; text-align: center;
+}
+.online-request-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }

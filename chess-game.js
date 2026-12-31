@@ -104,6 +104,14 @@ let isAiThinking = false;
 let peer = null;
 let conn = null;
 let isHost = false;
+/* 联机悔棋/投降申请 */
+let reqMgr = null;
+let historyStack = [];        // 每手前的 {fen, history} 快照栈，悔棋回退用
+let onlineGameOver = false;   // 投降判负等联机终局
+let playStartedAt = null;     // 开局时间（投降 2 分钟解锁）
+let undoSyncWatchdog = null;
+let undoAwaitingSnapshot = false; // 同意对方悔棋后等回退快照期间锁定走子
+let surrenderLoser = null;
 
 /* ===== Parse URL ===== */
 const params = new URLSearchParams(location.search);
@@ -176,7 +184,9 @@ function renderBoard() {
 }
 
 function onSquareClick(square) {
-  if (game.game_over()) return;
+  if (game.game_over() || onlineGameOver) return;
+  if (gameMode === 'online' && reqMgr && reqMgr.isOutgoingPending()) return; // 申请期间不能走子
+  if (undoAwaitingSnapshot) return;
   if (gameMode === 'ai' && game.turn() !== playerColor) return;
   if (gameMode === 'online' && game.turn() !== playerColor) return;
 
@@ -212,18 +222,20 @@ function onSquareClick(square) {
 }
 
 function makeMove(san, fromRemote) {
+  const preState = { fen: game.fen(), history: moveHistory.slice() };
   const move = game.move(san);
-  if (!move) return;
+  if (!move) return null;
+  historyStack.push(preState);
 
   moveHistory.push({ from: move.from, to: move.to, san: move.san });
   updateUI();
   renderBoard();
 
   // Send to opponent if online（可靠同步：ack 重发，见联机段）
-  if (gameMode === 'online' && !fromRemote) {
-    sendMoveOnline({ san: move.san });
+  if (gameMode === 'online') {
+    if (reqMgr) reqMgr.notifyMove(!!fromRemote); // 对方走子/我走子使待处理申请作废
+    if (!fromRemote) sendMoveOnline({ san: move.san });
   }
-  return move;
 
   checkGameEnd();
 
@@ -231,6 +243,7 @@ function makeMove(san, fromRemote) {
   if (gameMode === 'ai' && !game.game_over() && game.turn() !== playerColor) {
     setTimeout(aiMove, 300);
   }
+  return move;
 }
 
 /* ===== Promotion ===== */
@@ -400,6 +413,7 @@ function updateUI() {
 
 function checkGameEnd() {
   if (!game.game_over()) return;
+  if (reqMgr) reqMgr.gameEnded();
 
   let title = '';
   let reason = '';
@@ -428,13 +442,14 @@ function checkGameEnd() {
 
 /* ===== Controls ===== */
 document.getElementById('btnUndo').addEventListener('click', () => {
-  if (gameMode === 'online') return;
+  if (gameMode === 'online') { if (reqMgr) reqMgr.request('undo'); return; }
   if (gameMode === 'ai' && game.turn() !== playerColor) return;
 
   game.undo();
   if (gameMode === 'ai') game.undo();
   moveHistory.pop();
   if (gameMode === 'ai') moveHistory.pop();
+  historyStack.length = Math.max(0, historyStack.length - (gameMode === 'ai' ? 2 : 1));
 
   selectedSquare = null;
   validMoves = [];
@@ -443,8 +458,13 @@ document.getElementById('btnUndo').addEventListener('click', () => {
 });
 
 document.getElementById('btnReset').addEventListener('click', () => {
-  game = new Chess();
+  game = chessEngineOk ? new Chess() : makeChessStub();
   moveHistory = [];
+  historyStack = [];
+  onlineGameOver = false;
+  playStartedAt = Date.now();
+  if (reqMgr) reqMgr.reset();
+  document.getElementById('gameOverModal').classList.remove('show');
   selectedSquare = null;
   validMoves = [];
   updateUI();
@@ -478,7 +498,23 @@ function flushOutbox() {
 function chessHash() { return game.fen(); }
 function sendSnapshot(force) {
   sendOnline({ type: 'snapshot', force: !!force, fen: game.fen(),
-    history: moveHistory.map(h => h.san), senderSeq: mySeq, receivedSeq: expectedSeq - 1 });
+    history: moveHistory.map(h => h.san), senderSeq: mySeq, receivedSeq: expectedSeq - 1,
+    gameOver: onlineGameOver, surrenderLoser: onlineGameOver ? surrenderLoser : null });
+}
+/* 快照应用后按棋谱重放重建历史栈，保证悔棋可回退 */
+function rebuildHistoryStack(sans) {
+  historyStack = [];
+  if (!chessEngineOk) return;
+  const replay = new Chess();
+  const hist = [];
+  for (const san of sans || []) {
+    const pre = { fen: replay.fen(), history: hist.slice() };
+    const mv = replay.move(san);
+    if (!mv) { historyStack = []; return; }
+    historyStack.push(pre);
+    hist.push({ from: mv.from, to: mv.to, san: mv.san });
+  }
+  moveHistory = hist;
 }
 function requestSync() { syncPending = true; sendOnline({ type: 'sync-request' }); }
 function sendMoveOnline(payload) {
@@ -505,13 +541,21 @@ function clearPendingAck() {
 }
 function onOnlineData(data) {
   if (!data || typeof data.type !== 'string') return;
+  if (reqMgr && reqMgr.handleMessage(data)) return; // 悔棋/投降申请
   if (data.type === 'sync-request') { sendSnapshot(true); return; }
   if (data.type === 'snapshot') {
     const localVersion = mySeq + expectedSeq - 1;
     const snapVersion = (data.senderSeq || 0) + (data.receivedSeq || 0);
     if (!data.force && !syncPending && snapVersion < localVersion) return;
     if (typeof data.fen === 'string' && data.fen.split(' ')[0].replace(/[^a-zA-Z]/g,'').length >= 2 && game.load(data.fen)) {
-      moveHistory = (data.history || []).map(san => ({ san }));
+      if (undoSyncWatchdog) { clearTimeout(undoSyncWatchdog); undoSyncWatchdog = null; }
+      undoAwaitingSnapshot = false;
+      rebuildHistoryStack(data.history || []);
+      if (data.gameOver && data.surrenderLoser) {
+        onlineGameOver = true; surrenderLoser = data.surrenderLoser;
+        if (reqMgr) reqMgr.gameEnded();
+        showSurrenderResult(surrenderLoser);
+      }
       expectedSeq = (data.senderSeq || 0) + 1;
       mySeq = data.receivedSeq || 0;
       clearPendingAck(); syncPending = false;
@@ -543,6 +587,81 @@ function onOnlineData(data) {
     expectedSeq++;
     sendOnline({ type: 'move-ack', seq: data.seq, hash: chessHash() });
   }
+}
+/* ===== 联机悔棋/投降申请 ===== */
+function canUndoSteps() {
+  if (onlineGameOver || game.game_over()) return 0;
+  return OnlineRequests.undoSteps(game.turn() === playerColor, historyStack.length);
+}
+function applyUndoRevert() {
+  const steps = canUndoSteps();
+  if (!steps) return;
+  const target = historyStack[historyStack.length - steps];
+  historyStack.length -= steps;
+  game.load(target.fen);
+  moveHistory = target.history.slice();
+  clearPendingAck(); // 序号不回滚，旧 move 重发会被对方按重复忽略
+  selectedSquare = null; validMoves = [];
+  updateUI(); renderBoard();
+  sendSnapshot(true); // 强制快照同步双方
+}
+function showSurrenderResult(loser) {
+  const winnerName = loser === 'w' ? '黑方' : '白方';
+  const loserName = loser === 'w' ? '白方' : '黑方';
+  document.getElementById('gameOverTitle').textContent = winnerName + '获胜！';
+  document.getElementById('gameOverReason').textContent = loserName + '投降（对方已同意）';
+  document.getElementById('gameOverModal').classList.add('show');
+  document.getElementById('statusText').textContent = winnerName + '获胜！';
+}
+function refreshRequestButtons() {
+  const undoBtn = document.getElementById('btnUndo');
+  const surBtn = document.getElementById('btnSurrender');
+  if (gameMode !== 'online') { if (surBtn) surBtn.style.display = 'none'; return; }
+  if (reqMgr) {
+    const u = reqMgr.buttonState('undo');
+    undoBtn.disabled = u.disabled; undoBtn.textContent = u.label;
+    undoBtn.title = '联机悔棋需对方同意，25 秒未回应默认拒绝';
+    if (surBtn) {
+      surBtn.style.display = '';
+      const s2 = reqMgr.buttonState('surrender');
+      surBtn.disabled = s2.disabled; surBtn.textContent = s2.label;
+      surBtn.title = '投降需对方同意；开局 2 分钟后可申请，被拒后冷却 2 分钟';
+    }
+  }
+}
+function initRequestManager() {
+  if (typeof OnlineRequests === 'undefined') return;
+  reqMgr = OnlineRequests.createRequestManager({
+    send: sendOnline,
+    getGid: () => 1,
+    mySide: playerColor,
+    oppSide: playerColor === 'w' ? 'b' : 'w',
+    isActive: () => !onlineGameOver && !game.game_over(),
+    canUndoSteps,
+    gameStartedAt: () => playStartedAt,
+    onStateChange: refreshRequestButtons,
+    onAccepted: (kind, iAmRequester) => {
+      if (kind === 'undo') {
+        if (iAmRequester) applyUndoRevert();
+        else {
+          // 等对方发来回退后的强制快照；超时未到则主动拉同步
+          undoAwaitingSnapshot = true;
+          clearTimeout(undoSyncWatchdog);
+          undoSyncWatchdog = setTimeout(() => { undoAwaitingSnapshot = false; requestSync(); }, 5000);
+        }
+      } else {
+        onlineGameOver = true;
+        surrenderLoser = iAmRequester ? playerColor : (playerColor === 'w' ? 'b' : 'w');
+        if (reqMgr) reqMgr.gameEnded();
+        showSurrenderResult(surrenderLoser);
+        if (!iAmRequester) sendSnapshot(true);
+      }
+      refreshRequestButtons();
+    },
+  });
+  const surBtn = document.getElementById('btnSurrender');
+  if (surBtn) surBtn.addEventListener('click', () => { if (reqMgr) reqMgr.request('surrender'); });
+  refreshRequestButtons();
 }
 let onlineRetryCount = 0;
 function initOnline() {
@@ -625,6 +744,8 @@ if (!chessEngineOk) {
   document.getElementById('statusText').textContent = '棋盘组件加载失败，已显示初始局面，请刷新页面';
 }
 if (gameMode === 'online') {
+  playStartedAt = Date.now();
+  initRequestManager();
   document.getElementById('statusText').textContent = '联机连接中…你执' + (playerColor === 'w' ? '白' : '黑');
   try { initOnline(); } catch (e) {
     console.error('initOnline failed:', e);
@@ -632,6 +753,7 @@ if (gameMode === 'online') {
   }
 }
 
+if (gameMode !== 'online') refreshRequestButtons();
 if (gameMode === 'ai' && playerColor === 'b') {
   setTimeout(aiMove, 500);
 }
