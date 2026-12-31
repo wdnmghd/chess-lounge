@@ -307,9 +307,10 @@ function renderBoard() {
         }
       }
 
-      // Highlight valid moves
+      // Highlight valid moves (capture targets get a ring instead of a dot)
       if (validMoves.some(m => m.toR === displayR && m.toC === displayC)) {
         sq.classList.add('valid-move');
+        if (piece) sq.classList.add('valid-capture');
       }
 
       sq.addEventListener('click', () => onSquareClick(displayR, displayC));
@@ -318,8 +319,60 @@ function renderBoard() {
   }
 }
 
+/* xiangqi-geometry:start */
+/* Pure board geometry (no DOM): pieces sit on line intersections, and each
+   grid cell is centred on its intersection, so file c / rank r map to
+   ((c + 0.5) * cellW, (r + 0.5) * cellH) — NOT to cell boundaries. */
+function xiangqiBoardGeometry(width, height) {
+  const cellW = width / 9;
+  const cellH = height / 10;
+  const x = c => (c + 0.5) * cellW;
+  const y = r => (r + 0.5) * cellH;
+  const left = x(0), right = x(8), top = y(0), bottom = y(9);
+  const riverTop = y(4), riverBottom = y(5); // river band between ranks 4 and 5
+  const minCell = Math.min(cellW, cellH);
+
+  const horizontals = [];
+  for (let r = 0; r <= 9; r++) horizontals.push({ x1: left, x2: right, y: y(r) });
+
+  const verticals = [];
+  for (let c = 0; c <= 8; c++) {
+    if (c === 0 || c === 8) {
+      verticals.push({ x: x(c), y1: top, y2: bottom }); // edge files run full length
+    } else {
+      // Inner files break at the river instead of crossing it
+      verticals.push({ x: x(c), y1: top, y2: riverTop });
+      verticals.push({ x: x(c), y1: riverBottom, y2: bottom });
+    }
+  }
+
+  // Palace diagonals join opposite palace-corner intersections
+  const palaces = [
+    [x(3), y(0), x(5), y(2)], [x(5), y(0), x(3), y(2)],
+    [x(3), y(7), x(5), y(9)], [x(5), y(7), x(3), y(9)]
+  ];
+
+  // Cannon / pawn position marks, centred on their intersections
+  const markers = [
+    [2, 1], [2, 7], [3, 0], [3, 2], [3, 4], [3, 6], [3, 8],
+    [6, 0], [6, 2], [6, 4], [6, 6], [6, 8], [7, 1], [7, 7]
+  ].map(([r, c]) => ({ r, c, cx: x(c), cy: y(r) }));
+
+  return {
+    width, height, cellW, cellH, minCell, x, y,
+    left, right, top, bottom, riverTop, riverBottom,
+    riverMidY: (riverTop + riverBottom) / 2,
+    riverTextLeftX: x(2), riverTextRightX: x(6),
+    framePadOuter: minCell * 0.3,
+    framePadInner: minCell * 0.18,
+    horizontals, verticals, palaces, markers
+  };
+}
+/* xiangqi-geometry:end */
+
 function drawBoardLines() {
   const boardEl = document.getElementById('xiangqiBoard');
+  if (!boardEl) return;
   let canvas = boardEl.querySelector('canvas.board-lines');
   if (!canvas) {
     canvas = document.createElement('canvas');
@@ -328,118 +381,85 @@ function drawBoardLines() {
   }
 
   const rect = boardEl.getBoundingClientRect();
-  const cellW = rect.width / 9;
-  const cellH = rect.height / 10;
-  canvas.width = rect.width;
-  canvas.height = rect.height;
+  if (!rect.width || !rect.height) return;
+  const g = xiangqiBoardGeometry(rect.width, rect.height);
+
+  // Crisp lines on retina / HiDPI: back the canvas at devicePixelRatio
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(rect.width * dpr);
+  canvas.height = Math.round(rect.height * dpr);
   const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, rect.width, rect.height);
 
-  // Outer border (thick double-line effect)
-  ctx.strokeStyle = '#4a3510';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(1.5, 1.5, rect.width - 3, rect.height - 3);
-
-  // Inner border
-  ctx.strokeStyle = '#4a3510';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(4, 4, rect.width - 8, rect.height - 8);
-
-  // Inner lines
-  ctx.strokeStyle = '#5a3d0a';
-  ctx.lineWidth = 1.2;
-
-  // Horizontal lines
-  for (let i = 1; i <= 9; i++) {
-    if (i === 5) {
-      // Chu River / Han Boundary: short segments on both sides
-      ctx.beginPath();
-      ctx.moveTo(0, i * cellH);
-      ctx.lineTo(3 * cellW, i * cellH);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(6 * cellW, i * cellH);
-      ctx.lineTo(rect.width, i * cellH);
-      ctx.stroke();
-      continue;
-    }
+  const ink = '#5a3d0a';
+  const line = (x1, y1, x2, y2) => {
     ctx.beginPath();
-    ctx.moveTo(0, i * cellH);
-    ctx.lineTo(rect.width, i * cellH);
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
     ctx.stroke();
-  }
+  };
 
-  // Vertical lines (not crossing river row for inner lines? No, vertical lines always cross)
-  for (let i = 1; i <= 8; i++) {
-    ctx.beginPath();
-    ctx.moveTo(i * cellW, 0);
-    ctx.lineTo(i * cellW, rect.height);
-    ctx.stroke();
-  }
+  // River band: a whisper of tint so the break reads at a glance
+  ctx.fillStyle = 'rgba(96, 122, 84, 0.10)';
+  ctx.fillRect(g.left, g.riverTop, g.right - g.left, g.riverBottom - g.riverTop);
 
-  // Nine Palace diagonal lines - Black
-  ctx.beginPath();
-  ctx.moveTo(3 * cellW, 0);
-  ctx.lineTo(5 * cellW, 2 * cellH);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(5 * cellW, 0);
-  ctx.lineTo(3 * cellW, 2 * cellH);
-  ctx.stroke();
+  // Double frame just outside the outermost intersections (not stuck to the edge)
+  ctx.strokeStyle = '#4a3510';
+  ctx.lineWidth = Math.max(2, g.minCell * 0.045);
+  ctx.strokeRect(g.left - g.framePadOuter, g.top - g.framePadOuter,
+    (g.right - g.left) + g.framePadOuter * 2,
+    (g.bottom - g.top) + g.framePadOuter * 2);
+  ctx.lineWidth = Math.max(1, g.minCell * 0.02);
+  ctx.strokeRect(g.left - g.framePadInner, g.top - g.framePadInner,
+    (g.right - g.left) + g.framePadInner * 2,
+    (g.bottom - g.top) + g.framePadInner * 2);
 
-  // Nine Palace diagonal lines - Red
-  ctx.beginPath();
-  ctx.moveTo(3 * cellW, 7 * cellH);
-  ctx.lineTo(5 * cellW, 9 * cellH);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(5 * cellW, 7 * cellH);
-  ctx.lineTo(3 * cellW, 9 * cellH);
-  ctx.stroke();
+  // Grid: 10 horizontals between the edge files, 9 verticals (inner ones
+  // broken at the river) — every line passes through piece centres.
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = Math.max(1, g.minCell * 0.022);
+  g.horizontals.forEach(h => line(h.x1, h.y, h.x2, h.y));
+  g.verticals.forEach(v => line(v.x, v.y1, v.x, v.y2));
+  g.palaces.forEach(([x1, y1, x2, y2]) => line(x1, y1, x2, y2));
 
-  // Cross marks at soldier/cannon positions
-  const crossSize = Math.min(cellW, cellH) * 0.18;
-  const crossPositions = [
-    [2,1],[2,7],[3,0],[3,2],[3,4],[3,6],[3,8],
-    [6,0],[6,2],[6,4],[6,6],[6,8],[7,1],[7,7]
-  ];
-  ctx.strokeStyle = '#5a3d0a';
-  ctx.lineWidth = 0.8;
-  crossPositions.forEach(([cr, cc]) => {
-    const cx = cc * cellW;
-    const cy = cr * cellH;
-    const drawLeft = cc > 0;
-    const drawRight = cc < 8;
-    const drawTop = cr > 0;
-    const drawBottom = cr < 9;
-
-    if (drawLeft) {
-      ctx.beginPath(); ctx.moveTo(cx - crossSize, cy - crossSize/2); ctx.lineTo(cx, cy - crossSize/2); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(cx - crossSize, cy + crossSize/2); ctx.lineTo(cx, cy + crossSize/2); ctx.stroke();
-    }
-    if (drawRight) {
-      ctx.beginPath(); ctx.moveTo(cx, cy - crossSize/2); ctx.lineTo(cx + crossSize, cy - crossSize/2); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(cx, cy + crossSize/2); ctx.lineTo(cx + crossSize, cy + crossSize/2); ctx.stroke();
-    }
-    if (drawTop) {
-      ctx.beginPath(); ctx.moveTo(cx - crossSize/2, cy - crossSize); ctx.lineTo(cx - crossSize/2, cy); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(cx + crossSize/2, cy - crossSize); ctx.lineTo(cx + crossSize/2, cy); ctx.stroke();
-    }
-    if (drawBottom) {
-      ctx.beginPath(); ctx.moveTo(cx - crossSize/2, cy); ctx.lineTo(cx - crossSize/2, cy + crossSize); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(cx + crossSize/2, cy); ctx.lineTo(cx + crossSize/2, cy + crossSize); ctx.stroke();
-    }
+  // Position marks: small corner ticks around each cannon/pawn intersection.
+  // Pawns on an edge file only get the inner-side ticks.
+  const gap = g.minCell * 0.07;
+  const arm = g.minCell * 0.16;
+  ctx.lineWidth = Math.max(1, g.minCell * 0.02);
+  g.markers.forEach(({ r, c, cx, cy }) => {
+    const dxs = c === 0 ? [1] : c === 8 ? [-1] : [-1, 1];
+    const dys = r === 0 ? [1] : r === 9 ? [-1] : [-1, 1];
+    dxs.forEach(dx => dys.forEach(dy => {
+      line(cx + dx * gap, cy + dy * gap, cx + dx * (gap + arm), cy + dy * gap);
+      line(cx + dx * gap, cy + dy * gap, cx + dx * gap, cy + dy * (gap + arm));
+    }));
   });
 
-  // Text: Chu He / Han Jie
-  ctx.fillStyle = '#5a3d0a';
-  ctx.font = 'bold ' + Math.round(cellH * 0.35) + 'px serif';
+  // 楚河汉界 centred in the river band, split left/right. The grid is
+  // symmetric under flipping; the words swap sides (as a rotated board
+  // would) but stay upright and readable for the player at the bottom.
+  ctx.fillStyle = '#4a3510';
+  ctx.font = 'bold ' + Math.round(g.cellH * 0.44) +
+    'px "STKaiti", "KaiTi", "Noto Serif SC", serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('楚 河', rect.width / 2 - cellW * 0.8, 4.5 * cellH);
-  ctx.fillText('汉 界', rect.width / 2 + cellW * 0.8, 5.5 * cellH);
+  ctx.fillText(flipped ? '汉 界' : '楚 河', g.riverTextLeftX, g.riverMidY);
+  ctx.fillText(flipped ? '楚 河' : '汉 界', g.riverTextRightX, g.riverMidY);
 }
 
+/* Redraw the lines when the (responsive) board changes size; the pieces are
+   percentage-sized grid items, so they need no re-render. renderBoard()
+   already redraws lines on every move/selection/flip. */
+let xiangqiResizeRaf = null;
+window.addEventListener('resize', () => {
+  if (xiangqiResizeRaf) cancelAnimationFrame(xiangqiResizeRaf);
+  xiangqiResizeRaf = requestAnimationFrame(() => {
+    xiangqiResizeRaf = null;
+    drawBoardLines();
+  });
+});
 function onSquareClick(r, c) {
   if (gameOver) return;
   if (gameMode === 'online' && reqMgr && reqMgr.isOutgoingPending()) return; // 申请期间不能走子

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Chess Lounge — 棋艺 lounge</title>
-  <link rel="stylesheet" href="style.css?v=20261231h">
+  <link rel="stylesheet" href="style.css?v=20261231i">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 </head>
@@ -50,7 +50,7 @@
             <button class="mini-btn accent" id="btnCopyMyId">复制ID码</button>
             <button class="mini-btn danger" id="btnRegenId">换新ID</button>
           </div>
-          <p class="social-hint">把 ID 码发给朋友，对方向你发送好友申请，你同意后自动互加好友。ID 存在本机浏览器，换设备/清缓存会变。<br>大厅版本 <b>v20261231h</b>：联机双方请确认版本一致，不一致按 Ctrl+F5 刷新。</p>
+          <p class="social-hint">把 ID 码发给朋友，对方向你发送好友申请，你同意后自动互加好友。ID 存在本机浏览器，换设备/清缓存会变。<br>大厅版本 <b>v20261231i</b>：联机双方请确认版本一致，不一致按 Ctrl+F5 刷新。</p>
         </div>
 
         <div class="social-card friends-card">
@@ -150,7 +150,7 @@
         </article>
 
         <!-- 飞行棋 -->
-        <article class="game-card coming-soon" data-game="ludo">
+        <article class="game-card" data-game="ludo">
           <div class="game-card-visual">
             <div class="board-preview ludo-preview">
               <div class="ludo-colors">
@@ -163,8 +163,12 @@
           </div>
           <div class="game-card-content">
             <h3 class="game-card-title">飞行棋</h3>
-            <p class="game-card-desc">运气与策略并存的经典桌游</p>
-            <div class="game-card-badge">即将推出</div>
+            <p class="game-card-desc">掷 6 起飞、同色跳格、虚线飞行、吃子撞回基地——2-4 人经典桌游（联机为双人对战，本地/人机支持 4 人）</p>
+            <div class="game-card-modes">
+              <button class="mode-btn" data-mode="ai">人机</button>
+              <button class="mode-btn" data-mode="local">本地多人</button>
+              <button class="mode-btn" data-mode="online">联机</button>
+            </div>
           </div>
         </article>
       </section>
@@ -185,6 +189,7 @@
                 <option value="junqi">军棋</option>
                 <option value="xiangqi">中国象棋</option>
                 <option value="chess">国际象棋</option>
+                <option value="ludo">飞行棋</option>
               </select>
             </div>
             <div class="room-form-row" id="junqiModeRow">
@@ -217,6 +222,7 @@
                   <option value="junqi">军棋</option>
                   <option value="xiangqi">中国象棋</option>
                   <option value="chess">国际象棋</option>
+                  <option value="ludo">飞行棋</option>
                 </select>
               </div>
               <div class="room-form-row" id="junqiModeRow2">
@@ -304,11 +310,11 @@
 
     <!-- 页脚 -->
     <footer class="footer">
-      <p>Chess Lounge — 经典棋类游戏集合 · v20261231h</p>
+      <p>Chess Lounge — 经典棋类游戏集合 · v20261231i</p>
     </footer>
   </div>
 
-  <script src="transport.js?v=20261231h"></script>
-  <script src="main.js?v=20261231h"></script>
+  <script src="transport.js?v=20261231i"></script>
+  <script src="main.js?v=20261231i"></script>
 </body>
 </html>

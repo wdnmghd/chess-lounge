@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>飞行棋 — Chess Lounge</title>
+  <link rel="stylesheet" href="style.css?v=20261231i">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div class="game-page ludo-page">
+    <header class="game-header">
+      <div class="game-header-left">
+        <a href="index.html" class="btn-back">← 返回大厅</a>
+        <span class="game-title" id="modeLabel">飞行棋</span>
+      </div>
+      <div class="game-status" id="gameStatus">
+        <span class="turn-indicator" id="turnDot" style="background:#e5484d"></span>
+        <span id="statusText">红方先行</span>
+      </div>
+    </header>
+
+    <div class="game-body">
+      <div class="board-container">
+        <div class="ludo-board-wrap" id="ludoBoard"></div>
+      </div>
+
+      <aside class="game-sidebar ludo-sidebar">
+        <div class="sidebar-section">
+          <div class="sidebar-title">玩家</div>
+          <div id="playerCards"></div>
+        </div>
+
+        <div class="sidebar-section ludo-dice-section">
+          <div class="ludo-dice-face" id="diceFace" aria-label="骰子"></div>
+          <div class="ludo-dice-side">
+            <button id="btnRoll" class="ludo-roll-btn">🎲 掷骰子</button>
+            <p class="ludo-turn-hint" id="turnHint">点「掷骰子」开始</p>
+          </div>
+        </div>
+
+        <div class="sidebar-section">
+          <div class="sidebar-title">对局设置</div>
+          <div class="ludo-setup-row">
+            <label for="countSelect">总人数</label>
+            <select id="countSelect" class="ludo-select">
+              <option value="2">2 人</option>
+              <option value="3">3 人</option>
+              <option value="4">4 人</option>
+            </select>
+            <label for="difficultySelect">AI 难度</label>
+            <select id="difficultySelect" class="ludo-select">
+              <option value="easy">🌱 简单</option>
+              <option value="medium">⚡ 中等</option>
+              <option value="hard">🔥 困难</option>
+            </select>
+          </div>
+          <p class="ludo-setup-note" id="setupNote"></p>
+        </div>
+
+        <div class="sidebar-section">
+          <div class="sidebar-title">战报</div>
+          <div class="move-list ludo-log" id="moveList"></div>
+        </div>
+
+        <div class="game-controls">
+          <button id="btnReset">重新开始</button>
+          <button id="btnRules">规则说明</button>
+          <button onclick="location.href='index.html'">返回大厅</button>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- 规则说明 -->
+  <div class="ludo-modal" id="rulesModal">
+    <div class="ludo-modal-box">
+      <h3>飞行棋规则</h3>
+      <div class="ludo-rules-body">
+        <p><b>目标</b>：2-4 人，每人 4 架飞机。沿十字轨道（52 格）绕行，拐进自家终点道（5 格），4 架全部进入中心终点即完成，按完成顺序排名，其余玩家继续决出名次（2 人局有人完成直接结束）。颜色顺时针为红（左上）→蓝（右上）→黄（右下）→绿（左下），2 人局用对角的红/黄。</p>
+        <p><b>起飞与连掷</b>：掷到 6 才能把基地里的飞机放到起飞格（标「起」）；掷到 6 再掷一次。<b>连续三次掷 6</b>：自动把自己最靠前的一枚未完成棋子送回基地（无子可送则仅结束回合），回合结束、不再掷。掷 6 但无子可走时仍再掷一次。</p>
+        <p><b>同色跳格</b>：落在与自己同色的格子，跳到下一个同色格（+4），只跳一次、不连锁。轨道最后一个同色格（拐进终点道前）不跳。起飞落到起飞格不跳格。</p>
+        <p><b>虚线飞行</b>：每色一个飞行点（✈ 图标、棋盘画虚线航线）。直接落在飞行点时，沿虚线飞到对角区域再跳 4 格。飞行点本身是同色格，只按飞行处理、不额外再跳；跳格落到飞行点不连锁触发飞行；飞完的落点是同色格也不再跳。</p>
+        <p><b>吃子与阻塞</b>：吃子只看最终落点——落在对手棋子格，对手该格全部棋子回基地（起飞落到起飞格同样吃子；路过不吃）。<b>对方两枚以上叠子为阻塞格，不能落子</b>（可以越过）；跳格/飞行落点被阻塞时该奖励取消、停在掷骰落点。己方棋子可叠放自保，叠子不整叠移动。</p>
+        <p><b>终点道与反弹</b>：终点道内顺序前进、不被吃；必须刚好步数进终点，<b>超过则从终点反弹退回</b>多余步数。</p>
+        <p><b>模式</b>：人机（你执红方 + 1-3 个 AI，可选总人数与难度，简单难度 AI 更随机）；本地多人（2-4 人同设备轮流）；联机双人（房主红方先行、客人黄方对角）。房间保持双人上限——4 人联机需改房间广播/开始协议、风险高，本次联机为双人对战，本地/人机支持 4 人。</p>
+      </div>
+      <button class="btn-primary" id="btnCloseRules">知道了</button>
+    </div>
+  </div>
+
+  <!-- 胜利结算 -->
+  <div class="gameover-overlay" id="gameOverModal">
+    <div class="gameover-box ludo-gameover-box">
+      <div class="gameover-title" id="gameOverTitle">对局结束</div>
+      <div class="gameover-reason" id="gameOverReason"></div>
+      <div id="rankingList" class="ludo-ranking-list"></div>
+      <button class="btn-primary" id="btnRematch">再来一局</button>
+      <button class="btn-primary ludo-btn-ghost" id="btnCloseGameOver">查看棋盘</button>
+      <button class="btn-primary ludo-btn-ghost" onclick="location.href='index.html'">返回大厅</button>
+    </div>
+  </div>
+
+  <script src="transport.js?v=20261231i"></script>
+  <script src="ludo-game.js?v=20261231i"></script>
+</body>
+</html>

@@ -20,11 +20,12 @@
   var CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // 去掉易混淆字符 0/O/1/I/L
   var USER_ID_LEN = 8;
   var ROOM_CODE_LEN = 6;
-  var ROOM_MAX = 2; // 当前游戏均为双人；结构预留多人扩展
+  var ROOM_MAX = 2; // 房间保持双人上限：飞行棋联机为 2 人对战（4 人联机需改房间广播/开始协议，风险高）；本地/人机支持 4 人
   var GAMES = {
     chess: '国际象棋',
     xiangqi: '中国象棋',
-    junqi: '军棋'
+    junqi: '军棋',
+    ludo: '飞行棋'
   };
   var JUNQI_MODES = { default: '默认模式', chaos: '混乱战斗', open: '全面战斗' };
   var PROFILE_KEY = 'chesslounge.profile.v1';
@@ -325,7 +326,7 @@
   /* ================= 大厅界面与网络 ================= */
   /* 联机传输走 transport.js（MQTT 多 broker 中继），PEER_OPTS 仅保留兼容占位 */
   var PEER_OPTS = {};
-  var APP_VERSION = 'v20261231h'; // 与 index.html 版本标识、资源 ?v= 同步
+  var APP_VERSION = 'v20261231i'; // 与 index.html 版本标识、资源 ?v= 同步
   var PROBE_TIMEOUT = 8000;  // 好友探测超时：跨网建连慢，4 秒常误判离线
   var JOIN_TIMEOUT = 15000;  // 加入房间超时（含 TURN 中继建连）
   var profile = loadProfile(localStorage);

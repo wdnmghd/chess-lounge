@@ -676,30 +676,32 @@ html, body {
   border-radius: 50%;
 }
 
-/* Xiangqi Board */
+/* Xiangqi Board — pieces sit on line intersections (grid cell centres);
+   the canvas (.board-lines) draws lines through those centres. */
 .xiangqi-board {
+  width: min(94vw, 540px);
+  aspect-ratio: 9 / 10;
   display: grid;
-  grid-template-columns: repeat(9, 48px);
-  grid-template-rows: repeat(10, 48px);
-  border: 2px solid #8b6914;
-  background: #e8d5a0;
-  position: relative;
-}
-
-.xiangqi-board {
-  display: grid;
-  grid-template-columns: repeat(9, 48px);
-  grid-template-rows: repeat(10, 48px);
-  background: #f0e0c0;
+  grid-template-columns: repeat(9, 1fr);
+  grid-template-rows: repeat(10, 1fr);
   position: relative;
   overflow: hidden;
-  box-shadow: 0 4px 20px rgba(0,0,0,0.3);
+  border-radius: 10px;
+  background:
+    radial-gradient(ellipse at 50% 42%, rgba(255, 246, 214, 0.35), transparent 70%),
+    repeating-linear-gradient(90deg, rgba(120, 72, 20, 0.045) 0 2px, transparent 2px 7px),
+    repeating-linear-gradient(0deg, rgba(120, 72, 20, 0.03) 0 1px, transparent 1px 9px),
+    linear-gradient(145deg, #f2dcab 0%, #e6c584 48%, #d9b26c 100%);
+  box-shadow:
+    0 18px 44px rgba(0, 0, 0, 0.5),
+    0 4px 14px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    inset 0 0 0 1px rgba(90, 61, 10, 0.35);
 }
 
 .board-lines {
   position: absolute;
-  top: 0;
-  left: 0;
+  inset: 0;
   width: 100%;
   height: 100%;
   pointer-events: none;
@@ -707,87 +709,119 @@ html, body {
 }
 
 .xiangqi-square {
-  width: 48px;
-  height: 48px;
+  min-width: 0;
+  min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 1.6rem;
   cursor: pointer;
   user-select: none;
+  -webkit-tap-highlight-color: transparent;
   position: relative;
   z-index: 1;
 }
 
 .xiangqi-piece {
-  width: 40px;
-  height: 40px;
+  --piece-ink: #8b6914;
+  width: 86%;
+  aspect-ratio: 1 / 1;
+  flex: none;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 1.4rem;
+  font-size: clamp(0.95rem, 5vw, 1.75rem);
   font-weight: 700;
-  box-shadow:
-    inset 0 2px 5px rgba(255,255,255,0.4),
-    inset 0 -2px 5px rgba(0,0,0,0.15),
-    0 3px 6px rgba(0,0,0,0.3),
-    0 0 0 1.5px rgba(90, 61, 10, 0.4);
+  line-height: 1;
+  position: relative;
+  z-index: 1;
+  background: radial-gradient(circle at 35% 32%, #f8e3b2, #e8c078 62%, #d4a35a);
   border: 1.5px solid #8b6914;
-  transition: transform 0.15s;
+  box-shadow:
+    inset 0 0 0 2px rgba(248, 227, 178, 0.9),
+    inset 0 0 0 3.5px var(--piece-ink),
+    inset 0 2px 5px rgba(255, 255, 255, 0.45),
+    inset 0 -3px 6px rgba(90, 61, 10, 0.25),
+    0 3px 6px rgba(0, 0, 0, 0.35);
+  transition: transform 0.15s, box-shadow 0.15s;
 }
 
-.piece-red {
-  background: radial-gradient(circle at 35% 35%, #f5d090, #d4a35a);
+.xiangqi-piece.piece-red {
+  --piece-ink: #b22222;
   color: #b22222;
-  text-shadow: 0 1px 1px rgba(0,0,0,0.15);
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.15);
 }
 
-.piece-black {
-  background: radial-gradient(circle at 35% 35%, #f5d090, #d4a35a);
+.xiangqi-piece.piece-black {
+  --piece-ink: #2b2b2b;
   color: #1a1a1a;
-  text-shadow: 0 1px 1px rgba(255,255,255,0.2);
+  text-shadow: 0 1px 1px rgba(255, 255, 255, 0.25);
 }
 
-.xiangqi-square.selected {
-  background: rgba(212, 165, 116, 0.45);
+/* Selected / last-move: a circular halo ring around the intersection,
+   transparent in the middle so the board lines stay visible. */
+.xiangqi-square.selected::before,
+.xiangqi-square.last-move::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 97%;
+  aspect-ratio: 1 / 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 2;
 }
 
-.xiangqi-square.last-move {
-  background: rgba(126, 179, 106, 0.3);
+.xiangqi-square.last-move::before {
+  border: 2px solid rgba(126, 179, 106, 0.85);
+  background: radial-gradient(circle, transparent 58%, rgba(126, 179, 106, 0.18) 78%, transparent 100%);
 }
 
+.xiangqi-square.selected::before {
+  border: 2.5px solid rgba(212, 120, 40, 0.95);
+  background: radial-gradient(circle, transparent 58%, rgba(212, 165, 116, 0.28) 78%, transparent 100%);
+  box-shadow: 0 0 10px rgba(212, 140, 60, 0.55);
+}
+
+.xiangqi-square.selected .xiangqi-piece {
+  transform: translateY(-1px) scale(1.06);
+}
+
+/* Reachable point: centred dot on the intersection */
 .xiangqi-square.valid-move::after {
   content: '';
   position: absolute;
-  width: 14px;
-  height: 14px;
+  left: 50%;
+  top: 50%;
+  width: 24%;
+  aspect-ratio: 1 / 1;
+  transform: translate(-50%, -50%);
   border-radius: 50%;
-  background: rgba(126, 179, 106, 0.7);
-  box-shadow: 0 0 6px rgba(126, 179, 106, 0.4);
+  background: rgba(70, 140, 60, 0.75);
+  box-shadow: 0 0 6px rgba(70, 140, 60, 0.45);
+  pointer-events: none;
+  z-index: 2;
+  transition: transform 0.15s, background 0.15s;
 }
 
 .xiangqi-square.valid-move:hover::after {
-  background: rgba(126, 179, 106, 0.9);
-  transform: scale(1.2);
+  background: rgba(70, 140, 60, 0.95);
+  transform: translate(-50%, -50%) scale(1.2);
 }
 
-/* 有敌方棋子的可吃位置 */
-.xiangqi-square:has(.xiangqi-piece).valid-move::after {
-  width: 100%;
-  height: 100%;
-  border-radius: 50%;
+/* Capture target: ring around the enemy piece instead of a dot */
+.xiangqi-square.valid-move.valid-capture::after {
+  width: 95%;
   background: transparent;
-  border: 3px solid rgba(232, 85, 85, 0.6);
-  box-shadow: inset 0 0 8px rgba(232, 85, 85, 0.3);
+  border: 3px solid rgba(200, 50, 50, 0.75);
+  box-shadow: inset 0 0 8px rgba(200, 50, 50, 0.3);
 }
 
-@media (max-width: 768px) {
-  .xiangqi-piece {
-    width: 32px;
-    height: 32px;
-    font-size: 1.1rem;
-  }
+.xiangqi-square.valid-move.valid-capture:hover::after {
+  background: transparent;
+  transform: translate(-50%, -50%) scale(1.04);
 }
 
 /* Game Sidebar */
@@ -1032,19 +1066,6 @@ html, body {
     font-size: 1.4rem;
   }
 
-  .xiangqi-board {
-    grid-template-columns: repeat(9, 38px);
-    grid-template-rows: repeat(10, 38px);
-  }
-
-  .xiangqi-square { width: 38px; height: 38px; }
-
-  .xiangqi-piece {
-    width: 32px;
-    height: 32px;
-    font-size: 1.1rem;
-  }
-
   .control-panel {
     flex-direction: column;
     align-items: stretch;
@@ -1096,19 +1117,6 @@ html, body {
     font-size: 1.2rem;
   }
 
-  .xiangqi-board {
-    grid-template-columns: repeat(9, 32px);
-    grid-template-rows: repeat(10, 32px);
-  }
-
-  .xiangqi-square { width: 32px; height: 32px; }
-
-  .xiangqi-piece {
-    width: 26px;
-    height: 26px;
-    font-size: 1rem;
-  }
-
   .game-sidebar { max-width: 100%; padding: 12px; }
   .sidebar-title { font-size: 0.75rem; }
 
@@ -1144,13 +1152,6 @@ html, body {
   .chess-square { width: 30px; height: 30px; }
   .chess-piece { width: 24px; height: 24px; font-size: 1rem; }
 
-  .xiangqi-board {
-    grid-template-columns: repeat(9, 28px);
-    grid-template-rows: repeat(10, 28px);
-  }
-
-  .xiangqi-square { width: 28px; height: 28px; }
-  .xiangqi-piece { width: 22px; height: 22px; font-size: 0.85rem; }
 }
 
 /* ===== Music Player ===== */
@@ -1405,3 +1406,163 @@ html, body {
   opacity: 0; pointer-events: none; transition: all 0.25s; max-width: 90vw; text-align: center;
 }
 .online-request-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+/* ===== 飞行棋 (Ludo) v20261231i：明亮棋盘配深色页面 ===== */
+.ludo-page .game-sidebar { width: 300px; }
+.ludo-board-wrap {
+  width: min(94vw, 560px);
+  aspect-ratio: 1 / 1;
+  border-radius: 24px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+  background: #fff8ec;
+}
+.ludo-svg { display: block; width: 100%; height: 100%; }
+.ludo-base-label { font-size: 17px; font-weight: 700; letter-spacing: 0.08em; }
+.ludo-cell-tag { font-size: 12px; font-weight: 700; }
+.ludo-flight-icon { font-size: 19px; font-weight: 700; }
+.ludo-home-arrow { font-size: 20px; font-weight: 700; fill: rgba(255, 255, 255, 0.92); }
+.ludo-center-label { font-size: 17px; font-weight: 800; fill: #7a5c2e; letter-spacing: 0.1em; }
+.ludo-flight-line { pointer-events: none; }
+.ludo-hint-ring {
+  fill: rgba(212, 165, 116, 0.18);
+  stroke: #b97e00;
+  stroke-width: 2.5;
+  stroke-dasharray: 6 5;
+  pointer-events: none;
+  animation: ludo-hint-spin 6s linear infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@keyframes ludo-hint-spin { to { transform: rotate(360deg); } }
+.ludo-piece {
+  cursor: default;
+  transition: transform 0.38s cubic-bezier(0.34, 1.3, 0.64, 1);
+  -webkit-tap-highlight-color: transparent;
+}
+.ludo-piece-icon { font-size: 15px; font-weight: 700; pointer-events: none; }
+.ludo-piece.movable { cursor: pointer; }
+.ludo-piece.movable .ludo-piece-body {
+  animation: ludo-piece-pulse 0.85s ease-in-out infinite alternate;
+  transform-box: fill-box;
+  transform-origin: center;
+  filter: drop-shadow(0 0 7px rgba(245, 179, 1, 0.95));
+}
+@keyframes ludo-piece-pulse {
+  from { transform: scale(1); }
+  to { transform: scale(1.22); }
+}
+.ludo-piece.dimmed { opacity: 0.55; }
+
+/* 玩家卡片 */
+.ludo-player-card {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 12px; margin-bottom: 8px;
+  background: var(--bg-elevated);
+  border: 2px solid var(--border);
+  border-radius: 12px;
+  transition: border-color 0.2s, background 0.2s;
+}
+.ludo-player-card.active { background: rgba(212, 165, 116, 0.12); }
+.ludo-player-card.ranked { opacity: 0.85; }
+.ludo-player-dot {
+  width: 18px; height: 18px; border-radius: 50%; flex-shrink: 0;
+  box-shadow: inset -2px -3px 5px rgba(0,0,0,0.35), inset 2px 3px 4px rgba(255,255,255,0.55);
+  display: inline-block;
+}
+.ludo-player-main { flex: 1; display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.ludo-player-main b { font-size: 0.92rem; }
+.ludo-player-main small { color: var(--text-secondary); font-size: 0.76rem; }
+.ludo-turn-badge {
+  font-size: 0.72rem; font-weight: 700; color: var(--bg-deep);
+  background: var(--accent); border-radius: 99px; padding: 3px 9px; white-space: nowrap;
+}
+.ludo-rank-badge {
+  font-size: 0.76rem; font-weight: 700; color: #ffd98a;
+  border: 1px solid rgba(255, 217, 138, 0.55); border-radius: 99px;
+  padding: 3px 9px; white-space: nowrap;
+}
+
+/* 骰子 */
+.ludo-dice-section { display: flex; align-items: center; gap: 16px; }
+.ludo-dice-face {
+  width: 74px; height: 74px; flex-shrink: 0;
+  display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr);
+  padding: 11px; gap: 2px;
+  background: linear-gradient(145deg, #ffffff, #f0e6d2);
+  border-radius: 16px;
+  box-shadow: 0 8px 20px rgba(0,0,0,0.45), inset 0 -3px 6px rgba(160,130,80,0.35);
+}
+.ludo-dice-face.rolling { animation: ludo-dice-shake 0.5s ease-in-out; }
+@keyframes ludo-dice-shake {
+  0% { transform: rotate(0deg) scale(1); }
+  25% { transform: rotate(-11deg) scale(1.09); }
+  55% { transform: rotate(9deg) scale(1.05); }
+  80% { transform: rotate(-5deg) scale(1.08); }
+  100% { transform: rotate(0deg) scale(1); }
+}
+.ludo-pip { border-radius: 50%; align-self: center; justify-self: center; width: 13px; height: 13px; }
+.ludo-pip.on { background: radial-gradient(circle at 35% 30%, #6b6b7a, #23232e 75%); }
+.ludo-dice-side { flex: 1; min-width: 0; }
+.ludo-roll-btn {
+  width: 100%; padding: 13px 10px;
+  border: none; border-radius: 12px;
+  background: linear-gradient(145deg, #e8bc85, var(--accent));
+  color: var(--bg-deep); font-size: 1.02rem; font-weight: 700;
+  cursor: pointer; font-family: inherit;
+  box-shadow: 0 6px 16px rgba(212, 165, 116, 0.35);
+  transition: transform 0.12s, opacity 0.15s;
+}
+.ludo-roll-btn:hover:not(:disabled) { transform: translateY(-1px); }
+.ludo-roll-btn:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
+.ludo-turn-hint { color: var(--text-secondary); font-size: 0.82rem; margin-top: 9px; line-height: 1.55; }
+
+/* 设置 / 战报 */
+.ludo-setup-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ludo-setup-row label { color: var(--text-secondary); font-size: 0.84rem; }
+.ludo-select {
+  background: var(--bg-deep); color: var(--text-primary);
+  border: 1px solid var(--border); border-radius: 8px;
+  padding: 7px 8px; font-size: 0.86rem; font-family: inherit;
+}
+.ludo-select:disabled { opacity: 0.45; }
+.ludo-setup-note { color: var(--text-muted); font-size: 0.77rem; line-height: 1.6; margin-top: 9px; }
+.ludo-log { max-height: 190px; font-family: inherit; font-size: 0.82rem; }
+.ludo-log-row {
+  display: flex; gap: 8px; align-items: flex-start;
+  padding: 4px 0; border-bottom: 1px solid var(--border);
+  color: var(--text-secondary); line-height: 1.5;
+}
+.ludo-log-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; margin-top: 5px; }
+
+/* 规则弹窗 / 结算排名 */
+.ludo-modal {
+  position: fixed; inset: 0; z-index: 110;
+  display: none; align-items: center; justify-content: center;
+  background: rgba(10, 10, 16, 0.72); backdrop-filter: blur(4px);
+  padding: 18px;
+}
+.ludo-modal.show { display: flex; }
+.ludo-modal-box {
+  background: var(--bg-surface); border: 1px solid var(--border);
+  border-radius: 20px; padding: 28px; width: 100%; max-width: 560px;
+  max-height: 86vh; overflow-y: auto; text-align: center;
+}
+.ludo-modal-box h3 { font-size: 1.25rem; margin-bottom: 14px; }
+.ludo-rules-body { text-align: left; color: var(--text-secondary); font-size: 0.88rem; line-height: 1.75; }
+.ludo-rules-body p { margin-bottom: 11px; }
+.ludo-rules-body b { color: var(--text-primary); }
+.ludo-gameover-box { min-width: min(92vw, 340px); }
+.ludo-ranking-list { margin: 6px 0 22px; display: flex; flex-direction: column; gap: 8px; }
+.ludo-ranking-row {
+  display: flex; align-items: center; gap: 10px; justify-content: center;
+  background: var(--bg-elevated); border-radius: 10px; padding: 9px 14px; font-weight: 600;
+}
+.ludo-btn-ghost {
+  background: transparent; border: 1px solid var(--accent);
+  color: var(--accent); margin-left: 8px;
+}
+@media (max-width: 768px) {
+  .ludo-page .game-sidebar { width: 100%; max-width: min(94vw, 560px); }
+  .ludo-board-wrap { width: min(94vw, 560px); }
+}
