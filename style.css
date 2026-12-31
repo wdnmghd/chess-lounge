@@ -1566,3 +1566,5 @@ html, body {
   .ludo-page .game-sidebar { width: 100%; max-width: min(94vw, 560px); }
   .ludo-board-wrap { width: min(94vw, 560px); }
 }
+.ludo-base-arrow { font-size: 17px; font-weight: 800; pointer-events: none; }
+.ludo-route-arrow { font-size: 19px; font-weight: 800; fill: #5b4a1f; pointer-events: none; }
