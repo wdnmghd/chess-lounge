@@ -326,7 +326,7 @@
   /* ================= 大厅界面与网络 ================= */
   /* 联机传输走 transport.js（MQTT 多 broker 中继），PEER_OPTS 仅保留兼容占位 */
   var PEER_OPTS = {};
-  var APP_VERSION = 'v20261231j'; // 与 index.html 版本标识、资源 ?v= 同步
+  var APP_VERSION = 'v20261231k'; // 与 index.html 版本标识、资源 ?v= 同步
   var PROBE_TIMEOUT = 8000;  // 好友探测超时：跨网建连慢，4 秒常误判离线
   var JOIN_TIMEOUT = 15000;  // 加入房间超时（含 TURN 中继建连）
   var profile = loadProfile(localStorage);

@@ -1,4 +1,4 @@
-/* Chess Lounge 联机传输层 v20261231j
+/* Chess Lounge 联机传输层 v20261231k
  *
  * 背景：原 PeerJS/WebRTC 在国内网络下 NAT 穿透/ICE 不稳定，频繁断线、
  * 走子消息丢失。棋类数据量极小，改用 MQTT over WebSocket 公共 broker
@@ -524,7 +524,7 @@
   };
 
   global.Peer = Peer;
-  global.ChessLoungeTransport = { Peer: Peer, BROKERS: BROKERS, version: 'v20261231j' };
+  global.ChessLoungeTransport = { Peer: Peer, BROKERS: BROKERS, version: 'v20261231k' };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = { Peer: Peer, BROKERS: BROKERS, _parsePackets: parsePackets, _buildPublish: buildPublish, _buildConnect: buildConnect };
   }

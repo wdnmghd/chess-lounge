@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>飞行棋 — Chess Lounge</title>
-  <link rel="stylesheet" href="style.css?v=20261231j">
+  <link rel="stylesheet" href="style.css?v=20261231k">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 </head>
@@ -16,8 +16,8 @@
         <span class="game-title" id="modeLabel">飞行棋</span>
       </div>
       <div class="game-status" id="gameStatus">
-        <span class="turn-indicator" id="turnDot" style="background:#e5484d"></span>
-        <span id="statusText">红方先行</span>
+        <span class="turn-indicator" id="turnDot" style="background:#f2b705"></span>
+        <span id="statusText">黄方先行</span>
       </div>
     </header>
 
@@ -78,13 +78,13 @@
     <div class="ludo-modal-box">
       <h3>飞行棋规则</h3>
       <div class="ludo-rules-body">
-        <p><b>目标</b>：2-4 人，每人 4 架飞机。沿十字轨道（52 格）绕行，拐进自家终点道（5 格），4 架全部进入中心终点即完成，按完成顺序排名，其余玩家继续决出名次（2 人局有人完成直接结束）。颜色顺时针为红（左上）→蓝（右上）→黄（右下）→绿（左下），2 人局用对角的红/黄。</p>
-        <p><b>起飞与连掷</b>：掷到 6 才能把基地里的飞机放到起飞格（标「起」）；掷到 6 再掷一次。<b>连续三次掷 6</b>：自动把自己最靠前的一枚未完成棋子送回基地（无子可送则仅结束回合），回合结束、不再掷。掷 6 但无子可走时仍再掷一次。</p>
+        <p><b>目标</b>：2-4 人，每人 4 架飞机。沿切角方形环轨道（52 格）绕行，拐进自家终点道（5 格），4 架全部进入中心终点即完成，按完成顺序排名，其余玩家继续决出名次（2 人局有人完成直接结束）。颜色顺时针为黄（左上）→蓝（右上）→红（右下）→绿（左下），2 人局用对角的黄/红。棋盘一格一格四色区分：实心色格中央白圆是棋子位，同色格跳格、✈ 是捷径飞行点、白圆内箭头是终点道入口。</p>
+        <p><b>起飞与连掷</b>：掷到 6 才能把基地里的飞机放到起飞格（基地旁标「起点」箭头所指的格子）；掷到 6 再掷一次。<b>连续三次掷 6</b>：自动把自己最靠前的一枚未完成棋子送回基地（无子可送则仅结束回合），回合结束、不再掷。掷 6 但无子可走时仍再掷一次。</p>
         <p><b>同色跳格</b>：落在与自己同色的格子，跳到下一个同色格（+4），只跳一次、不连锁。轨道最后一个同色格（拐进终点道前）不跳。起飞落到起飞格不跳格。</p>
-        <p><b>虚线飞行</b>：每色一个飞行点（✈ 图标、棋盘画虚线航线）。直接落在飞行点时，沿虚线飞到对角区域再跳 4 格。飞行点本身是同色格，只按飞行处理、不额外再跳；跳格落到飞行点不连锁触发飞行；飞完的落点是同色格也不再跳。</p>
+        <p><b>捷径飞行</b>：每色一个飞行点（✈ 图标，白色箭头带指示飞行方向）。直接落在飞行点时，沿箭头带飞到对角区域再跳 4 格。飞行点本身是同色格，只按飞行处理、不额外再跳；跳格落到飞行点不连锁触发飞行；飞完的落点是同色格也不再跳。</p>
         <p><b>吃子与阻塞</b>：吃子只看最终落点——落在对手棋子格，对手该格全部棋子回基地（起飞落到起飞格同样吃子；路过不吃）。<b>对方两枚以上叠子为阻塞格，不能落子</b>（可以越过）；跳格/飞行落点被阻塞时该奖励取消、停在掷骰落点。己方棋子可叠放自保，叠子不整叠移动。</p>
         <p><b>终点道与反弹</b>：终点道内顺序前进、不被吃；必须刚好步数进终点，<b>超过则从终点反弹退回</b>多余步数。</p>
-        <p><b>模式</b>：人机（你执红方 + 1-3 个 AI，可选总人数与难度，简单难度 AI 更随机）；本地多人（2-4 人同设备轮流）；联机双人（房主红方先行、客人黄方对角）。房间保持双人上限——4 人联机需改房间广播/开始协议、风险高，本次联机为双人对战，本地/人机支持 4 人。</p>
+        <p><b>模式</b>：人机（你执黄方 + 1-3 个 AI，可选总人数与难度，简单难度 AI 更随机）；本地多人（2-4 人同设备轮流）；联机双人（房主黄方先行、客人红方对角）。房间保持双人上限——4 人联机需改房间广播/开始协议、风险高，本次联机为双人对战，本地/人机支持 4 人。</p>
       </div>
       <button class="btn-primary" id="btnCloseRules">知道了</button>
     </div>
@@ -102,7 +102,7 @@
     </div>
   </div>
 
-  <script src="transport.js?v=20261231j"></script>
-  <script src="ludo-game.js?v=20261231j"></script>
+  <script src="transport.js?v=20261231k"></script>
+  <script src="ludo-game.js?v=20261231k"></script>
 </body>
 </html>

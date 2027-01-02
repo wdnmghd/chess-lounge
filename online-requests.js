@@ -1,4 +1,4 @@
-/* Chess Lounge 联机悔棋/投降申请 v20261231j
+/* Chess Lounge 联机悔棋/投降申请 v20261231k
  * 三款游戏共用：申请发送、对方弹窗 25 秒倒计时（超时默认拒绝）、
  * 拒绝冷却（悔棋 1 分钟 / 投降 2 分钟）、投降开局 2 分钟后解锁、
  * 消息校验与去重。棋盘回退/判负由各游戏通过回调实现。
@@ -1365,7 +1365,7 @@
     SURRENDER_COOLDOWN_MS: SURRENDER_COOLDOWN_MS,
     playSound: playSound,
     SOUNDS: SOUNDS,
-    version: 'v20261231j',
+    version: 'v20261231k',
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.OnlineRequests = api;

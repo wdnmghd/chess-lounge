@@ -1,17 +1,19 @@
-/* ===== Chess Lounge — 飞行棋 (Ludo) v20261231j =====
+/* ===== Chess Lounge — 飞行棋 (Ludo) v20261231k =====
  *
  * 规则（常用版，本站判法，规则弹窗同步说明）：
- * - 2-4 人，每人 4 子；十字轨道 52 格、四角基地、起飞格、同色格、
- *   虚线飞行点、终点道（每色 5 格）、终点中心。
- * - 颜色顺时针为红（左上）→蓝（右上）→黄（右下）→绿（左下），
- *   红与黄对角、蓝与绿对角。2 人局用红/黄，3 人局红/蓝/黄，4 人全上。
+ * - 2-4 人，每人 4 子；切角方形环轨道 52 格、四角方形基地、起飞格、
+ *   同色格、捷径飞行点、终点道（每色 5 格）、终点中心。
+ * - 颜色顺时针为黄（左上）→蓝（右上）→红（右下）→绿（左下），
+ *   黄与红对角、蓝与绿对角。2 人局用黄/红，3 人局黄/蓝/红，4 人全上。
+ * - 棋盘按参考图：白底黑描边、矩形格一格一格四色循环实心+白圆点、
+ *   切角三角格、双色分割格、白色 chevron 捷径带、起点标记。
  * - 掷 6 才能起飞（基地→起飞格），掷 6 再掷一次；连续三次掷 6：
  *   自动把自己最靠前的一枚未完成棋子送回基地（无子可送则仅结束回合），
  *   本回合结束、不再掷。
  * - 落在同色格跳到下一个同色格（+4，只跳一次不连锁；轨道最后一个
  *   同色格——进度 48——不跳，下一步拐进终点道）。
- * - 虚线飞行点：每色一个（进度 16 的同色格，棋盘画虚线）。直接落在
- *   飞行点时沿虚线飞到对角区域（+12，进度 28）再跳 4 格（进度 32）；
+ * - 捷径飞行点：每色一个（进度 16 的同色格，棋盘画 ✈ 与白色箭头带）。
+ *   直接落在飞行点时沿捷径带飞到对角区域（+12，进度 28）再跳 4 格（进度 32）；
  *   飞行格本身是同色格，只按飞行处理、不额外再跳；跳格落到飞行点
  *   不连锁触发飞行；飞完落点是同色格也不再跳。
  * - 吃子只看最终落点：落在对手棋子格，对手该格全部棋子回基地
@@ -20,7 +22,7 @@
  *   落点。己方棋子可叠放，叠子不整叠移动。
  * - 终点道顺序前进；刚好步数进终点，超过则从终点反弹退回多余步数。
  * - 4 子全进终点按完成顺序排名，其余继续决出名次；2 人局直接结束。
- * - 联机为 2 人（房主红方先行、客人黄方对角）：房间保持双人上限，
+ * - 联机为 2 人（房主黄方先行、客人红方对角）：房间保持双人上限，
  *   4 人联机需改房间广播/开始协议、风险高，本次不做；本地/人机 4 人。
  *
  * 进度编码（piece progress）：-1 基地，0 起飞格，0-50 轨道，
@@ -35,61 +37,99 @@
 
   /* ================= 核心逻辑（纯函数，可独立测试） ================= */
 
-  /* 颜色按棋盘顺时针：红(左上) 蓝(右上) 黄(右下) 绿(左下) */
+  /* 颜色按棋盘顺时针：黄(左上) 蓝(右上) 红(右下) 绿(左下)，与参考图一致。
+     终点道错位一侧：黄左、蓝上、红右、绿下；中心三角同色对应。 */
   var COLORS = [
-    { id: 'red',    name: '红方', short: '红', main: '#e5484d', dark: '#a81e26', light: '#ffc9c9', pale: '#fff3f3', start: 0,  corner: [0, 0] },
-    { id: 'blue',   name: '蓝方', short: '蓝', main: '#2f6fed', dark: '#1c4fb0', light: '#bfd6ff', pale: '#eef4ff', start: 13, corner: [0, 9] },
-    { id: 'yellow', name: '黄方', short: '黄', main: '#f2a900', dark: '#9c6d00', light: '#ffe3a1', pale: '#fff8e6', start: 26, corner: [9, 9] },
-    { id: 'green',  name: '绿方', short: '绿', main: '#2fa84f', dark: '#1d7a38', light: '#bde8c8', pale: '#effaf1', start: 39, corner: [9, 0] }
+    { id: 'yellow', name: '黄方', short: '黄', main: '#f2b705', dark: '#8a6500', light: '#ffe3a1', pale: '#fff8e6', start: 0,  base: [15, 15] },
+    { id: 'blue',   name: '蓝方', short: '蓝', main: '#2477e0', dark: '#174f96', light: '#bfd6ff', pale: '#eef4ff', start: 13, base: [755, 15] },
+    { id: 'red',    name: '红方', short: '红', main: '#e53935', dark: '#9c1f1c', light: '#ffc9c9', pale: '#fff3f3', start: 26, base: [755, 755] },
+    { id: 'green',  name: '绿方', short: '绿', main: '#2eab4f', dark: '#1d7a38', light: '#bde8c8', pale: '#effaf1', start: 39, base: [15, 755] }
   ];
-  /* 人数 → 参赛颜色（COLORS 下标）：2 人红黄对角 */
+  /* 人数 → 参赛颜色（COLORS 下标）：2 人黄红对角 */
   var COLOR_ORDER = { 2: [0, 2], 3: [0, 1, 2], 4: [0, 1, 2, 3] };
 
-  /* 十字轨道 52 格 [row, col]，15×15 棋盘，顺时针行进。
-     下标 0/13/26/39 为红/蓝/黄/绿起飞格；下标 %4 决定格子颜色。 */
-  var TRACK = [
-    [6,1],[6,2],[6,3],[6,4],[6,5],                 // 0-4   左臂上排 →
-    [5,6],[4,6],[3,6],[2,6],[1,6],[0,6],           // 5-10  上臂左列 ↑
-    [0,7],[0,8],                                   // 11-12 顶部 →
-    [1,8],[2,8],[3,8],[4,8],[5,8],                 // 13-17 上臂右列 ↓（13 蓝起飞）
-    [6,9],[6,10],[6,11],[6,12],[6,13],[6,14],      // 18-23 右臂上排 →
-    [7,14],[8,14],                                 // 24-25 右端 ↓
-    [8,13],[8,12],[8,11],[8,10],[8,9],             // 26-30 右臂下排 ←（26 黄起飞）
-    [9,8],[10,8],[11,8],[12,8],[13,8],[14,8],      // 31-36 下臂右列 ↓
-    [14,7],[14,6],                                 // 37-38 底部 ←
-    [13,6],[12,6],[11,6],[10,6],[9,6],             // 39-43 下臂左列 ↑（39 绿起飞）
-    [8,5],[8,4],[8,3],[8,2],[8,1],[8,0],           // 44-49 左臂下排 ←
-    [7,0],[6,0]                                    // 50-51 左端 ↑
-  ];
+  /* ===== 棋盘几何（1000×1000，白底黑描边，一格一格） =====
+     公共轨道是单格宽的切角方形环：4 条直边各 5 格 + 4 条切角斜边各 8 格
+     = 52 格。位置序 pos 从上边左端顺时针数；逻辑下标 = (pos + 9) % 52，
+     这样四色起飞格（黄 pos43 左边上端、蓝 pos4 上边右端、红 pos17 右边
+     下端、绿 pos30 下边左端）正好间隔 13 格，且进度 50 的拐弯格落在各色
+     终点道口（黄左中、蓝上中、红右中、绿下中），进度 16 的飞行点与
+     进度 32 的落点正好由四条白色 chevron 捷径带相连。 */
+  var BOARD_SIZE = 1000;
+  var RING_VERTICES = [[398,138],[602,138],[862,398],[862,602],
+                       [602,862],[398,862],[138,602],[138,398]];
+  var RING_OUTER = [[386,110],[614,110],[890,386],[890,614],
+                    [614,890],[386,890],[110,614],[110,386]];
+  var RING_INNER = [[410,166],[590,166],[834,410],[834,590],
+                    [590,834],[410,834],[166,590],[166,410]];
+  var SEGMENT_CELLS = [5, 8, 5, 8, 5, 8, 5, 8];
+  var RING_HALF = 28; // 轨道格半宽
 
-  /* 终点道（每色 5 格，进度 51-55，由外向中心） */
+  function buildTrack() {
+    /* 每格为沿轨道方向的矩形（直边格横/竖、切角格斜置），一格一格分明；
+       顶点处相邻两格之间的三角空隙由渲染层补双色三角格。 */
+    var byPos = [];
+    var pos = 0;
+    for (var seg = 0; seg < 8; seg++) {
+      var a = RING_VERTICES[seg], b = RING_VERTICES[(seg + 1) % 8];
+      var n = SEGMENT_CELLS[seg];
+      var dx = b[0] - a[0], dy = b[1] - a[1];
+      var len = Math.hypot(dx, dy);
+      var ux = dx / len, uy = dy / len;      // 行进方向
+      var nx = -uy, ny = ux;                 // 左侧法线（朝外）
+      var cellLen = len / n;
+      for (var i = 0; i < n; i++, pos++) {
+        var cx = a[0] + dx * (i + 0.5) / n;
+        var cy = a[1] + dy * (i + 0.5) / n;
+        var hx = ux * cellLen / 2, hy = uy * cellLen / 2;
+        var wx = nx * RING_HALF, wy = ny * RING_HALF;
+        byPos.push({
+          pos: pos,
+          index: (pos + 9) % 52,
+          x: cx, y: cy,
+          polygon: [
+            [cx - hx + wx, cy - hy + wy], // 外缘-前
+            [cx + hx + wx, cy + hy + wy], // 外缘-后
+            [cx + hx - wx, cy + hy - wy], // 内缘-后
+            [cx - hx - wx, cy - hy - wy]  // 内缘-前
+          ]
+        });
+      }
+    }
+    var byIndex = [];
+    byPos.forEach(function (cell) { byIndex[cell.index] = cell; });
+    return { byPos: byPos, byIndex: byIndex };
+  }
+  var TRACK_BUILD = buildTrack();
+  var TRACK = TRACK_BUILD.byIndex;      // 按逻辑下标（0/13/26/39 为起飞格）
+  var TRACK_POS = TRACK_BUILD.byPos;    // 按顺时针位置序
+
+  /* 终点道（每色 5 格，进度 51-55，由外向中心）：黄左 蓝上 红右 绿下 */
   var HOME_COLUMNS = [
-    [[7,1],[7,2],[7,3],[7,4],[7,5]],        // 红：左臂中排 →
-    [[1,7],[2,7],[3,7],[4,7],[5,7]],        // 蓝：上臂中列 ↓
-    [[7,13],[7,12],[7,11],[7,10],[7,9]],    // 黄：右臂中排 ←
-    [[13,7],[12,7],[11,7],[10,7],[9,7]]     // 绿：下臂中列 ↑
+    [[192,500],[246,500],[300,500],[354,500],[408,500]], // 黄：左道 →
+    [[500,192],[500,246],[500,300],[500,354],[500,408]], // 蓝：上道 ↓
+    [[808,500],[754,500],[700,500],[646,500],[592,500]], // 红：右道 ←
+    [[500,808],[500,754],[500,700],[500,646],[500,592]]  // 绿：下道 ↑
   ];
 
-  /* 基地停机位中心（棋盘单位 x,y，0-15；格 (r,c) 中心为 c+0.5, r+0.5） */
-  var BASE_SPOTS = [
-    [[2.2,2.2],[3.8,2.2],[2.2,3.8],[3.8,3.8]],        // 红 左上圆基地
-    [[11.2,2.2],[12.8,2.2],[11.2,3.8],[12.8,3.8]],    // 蓝 右上
-    [[11.2,11.2],[12.8,11.2],[11.2,12.8],[12.8,12.8]],// 黄 右下
-    [[2.2,11.2],[3.8,11.2],[2.2,12.8],[3.8,12.8]]     // 绿 左下
-  ];
-  /* 终点中心停放位（四色三角内各 4 个小位） */
+  /* 基地停机位中心（方形基地 230×230 内 4 个大白圆 2×2） */
+  var BASE_SPOTS = COLORS.map(function (c) {
+    var bx = c.base[0], by = c.base[1];
+    return [[bx+65,by+65],[bx+165,by+65],[bx+65,by+165],[bx+165,by+165]];
+  });
+  /* 终点中心停放位（中心方块四三角内各 4 个小位）：黄左 蓝上 红右 绿下 */
   var FINISH_SPOTS = [
-    [[6.6,7.5],[7.0,7.1],[7.0,7.9],[7.35,7.5]],     // 红 左三角
-    [[7.5,6.6],[7.1,7.0],[7.9,7.0],[7.5,7.35]],     // 蓝 上三角
-    [[8.4,7.5],[8.0,7.1],[8.0,7.9],[7.65,7.5]],     // 黄 右三角
-    [[7.5,8.4],[7.1,8.0],[7.9,8.0],[7.5,7.65]]      // 绿 下三角
+    [[468,487],[468,513],[488,487],[488,513]], // 黄 左三角
+    [[487,468],[513,468],[487,488],[513,488]], // 蓝 上三角
+    [[532,487],[532,513],[512,487],[512,513]], // 红 右三角
+    [[487,532],[513,532],[487,512],[513,512]]  // 绿 下三角
   ];
 
   var FINISH = 56;          // 完成进度
   var HOME_START = 51;      // 终点道第一格进度
   var TRACK_LAST = 50;      // 轨道最后一格进度（拐进终点道前）
-  var FLIGHT_PROGRESS = 16; // 虚线飞行点进度（同色格）
-  var FLY_TO = 28;          // 沿虚线飞到的进度（+12，对角区域）
+  var FLIGHT_PROGRESS = 16; // 捷径飞行点进度（同色格）
+  var FLY_TO = 28;          // 沿捷径带飞到的进度（+12，对角区域）
   var FLIGHT_FINAL = 32;    // 飞到后再跳 4 格的进度
 
   function clampPlayerCount(n) {
@@ -109,23 +149,20 @@
       finalIndex: trackIndexOf(colorIndex, FLIGHT_FINAL)
     };
   }
-  /* 棋子坐标：{x, y} 为棋盘单位（0-15），row/col 为格坐标（基地/终点为小数） */
+  /* 棋子坐标：{x, y} 为棋盘单位（0-1000），与逻辑格一一对应 */
   function pieceCoord(colorIndex, progress, pieceIndex) {
-    var x, y, cell;
+    var spot;
     if (progress < 0) {
-      var spot = BASE_SPOTS[colorIndex][pieceIndex || 0];
-      x = spot[0]; y = spot[1];
+      spot = BASE_SPOTS[colorIndex][pieceIndex || 0];
     } else if (progress >= FINISH) {
-      var fspot = FINISH_SPOTS[colorIndex][pieceIndex || 0];
-      x = fspot[0]; y = fspot[1];
+      spot = FINISH_SPOTS[colorIndex][pieceIndex || 0];
     } else if (progress >= HOME_START) {
-      cell = HOME_COLUMNS[colorIndex][progress - HOME_START];
-      x = cell[1] + 0.5; y = cell[0] + 0.5;
+      spot = HOME_COLUMNS[colorIndex][progress - HOME_START];
     } else {
-      cell = TRACK[trackIndexOf(colorIndex, progress)];
-      x = cell[1] + 0.5; y = cell[0] + 0.5;
+      var cell = TRACK[trackIndexOf(colorIndex, progress)];
+      spot = [cell.x, cell.y];
     }
-    return { x: x, y: y, col: x - 0.5, row: y - 0.5 };
+    return { x: spot[0], y: spot[1], col: spot[0], row: spot[1] };
   }
 
   function createGame(options) {
@@ -146,7 +183,7 @@
       version: 1,
       playerCount: playerCount,
       players: players,
-      current: 0,            // 红方先行
+      current: 0,            // 黄方先行
       phase: 'roll',         // roll | move | over
       dice: null,
       sixStreak: 0,          // 连续掷 6 次数
@@ -225,7 +262,7 @@
         diceLanding = to;
         if (to <= TRACK_LAST && isBlocked(state, playerIdx, to)) return; // 不能落阻塞格（可越过）
         if (to === FLIGHT_PROGRESS) {
-          /* 虚线飞行：飞到对角区域再跳 4 格；落点被阻塞则奖励取消 */
+          /* 捷径飞行：飞到对角区域再跳 4 格；落点被阻塞则奖励取消 */
           if (!isBlocked(state, playerIdx, FLIGHT_FINAL)) {
             to = FLIGHT_FINAL;
             flew = true;
@@ -516,7 +553,8 @@
   }
 
   var core = {
-    COLORS: COLORS, COLOR_ORDER: COLOR_ORDER, TRACK: TRACK,
+    COLORS: COLORS, COLOR_ORDER: COLOR_ORDER, TRACK: TRACK, TRACK_POS: TRACK_POS,
+    BOARD_SIZE: BOARD_SIZE, RING_OUTER: RING_OUTER, RING_INNER: RING_INNER,
     HOME_COLUMNS: HOME_COLUMNS, BASE_SPOTS: BASE_SPOTS, FINISH_SPOTS: FINISH_SPOTS,
     FINISH: FINISH, HOME_START: HOME_START, TRACK_LAST: TRACK_LAST,
     FLIGHT_PROGRESS: FLIGHT_PROGRESS, FLY_TO: FLY_TO, FLIGHT_FINAL: FLIGHT_FINAL,
@@ -540,7 +578,7 @@
   var difficulty = params.get('difficulty') || 'medium';
   if (['easy', 'medium', 'hard'].indexOf(difficulty) < 0) difficulty = 'medium';
   var isHost = params.get('host') !== 'false';
-  var myPlayer = mode === 'online' ? (isHost ? 0 : 1) : 0; // 联机房主红、客人黄
+  var myPlayer = mode === 'online' ? (isHost ? 0 : 1) : 0; // 联机房主黄、客人红
   var playerCount = mode === 'online' ? 2
     : clampPlayerCount(params.get('players') || 4);
 
@@ -570,8 +608,8 @@
     return state.current === myPlayer;
   }
 
-  /* ---------- SVG 棋盘（15×15，先渲染棋盘再联机） ---------- */
-  var CELL = 40, SIZE = 600;
+  /* ---------- SVG 棋盘（1000×1000，先渲染棋盘再联机） ---------- */
+  var SIZE = BOARD_SIZE;
   var svgNS = 'http://www.w3.org/2000/svg';
   function svgEl(tag, attrs, parent) {
     var el = document.createElementNS(svgNS, tag);
@@ -580,6 +618,25 @@
     return el;
   }
   var boardSvg = null, piecesLayer = null, hintsLayer = null, pieceEls = {};
+
+  function pointsAttr(pts) {
+    return pts.map(function (pt) {
+      return Math.round(pt[0] * 10) / 10 + ',' + Math.round(pt[1] * 10) / 10;
+    }).join(' ');
+  }
+  function chevron(cx, cy, dir, color, parent) {
+    /* dir: 0 右 1 下 2 左 3 上；三个一组指示捷径飞行方向 */
+    var pts = [[-11,-15],[9,0],[-11,15]].map(function (pt) {
+      var x = pt[0], y = pt[1], rx, ry;
+      if (dir === 0) { rx = x; ry = y; }
+      else if (dir === 1) { rx = -y; ry = x; }
+      else if (dir === 2) { rx = -x; ry = -y; }
+      else { rx = y; ry = -x; }
+      return [cx + rx, cy + ry];
+    });
+    svgEl('polyline', { points: pointsAttr(pts), fill: 'none', stroke: color,
+      'stroke-width': 9, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, parent);
+  }
 
   function buildBoard() {
     var wrap = $('ludoBoard');
@@ -595,92 +652,150 @@
       svgEl('stop', { offset: '35%', 'stop-color': c.light }, grad);
       svgEl('stop', { offset: '100%', 'stop-color': c.main }, grad);
     });
-    /* 深色底 + 奶油色十字轨道面（参考经典飞行棋盘） */
-    svgEl('rect', { x: 0, y: 0, width: SIZE, height: SIZE, rx: 24,
-      fill: '#3a3f47' }, boardSvg);
-    var cross = [[6,0],[9,0],[9,6],[15,6],[15,9],[9,9],[9,15],[6,15],
-      [6,9],[0,9],[0,6],[6,6]];
-    svgEl('polygon', {
-      points: cross.map(function (pt) { return pt[0]*CELL+','+pt[1]*CELL; }).join(' '),
-      fill: '#f7e3ac', stroke: '#1c1c1c', 'stroke-width': 3, 'stroke-linejoin': 'round'
-    }, boardSvg);
 
-    /* 四角圆形基地（十字外侧）：实心大圆 + 4 个白色停机位带方向箭头 */
-    var baseArrows = ['➜','⬇','⬅','⬆']; // 红→右 蓝↓ 黄← 绿↑ 朝各自起飞方向
+    /* 白底方形棋盘，细黑描边 */
+    svgEl('rect', { x: 4, y: 4, width: SIZE - 8, height: SIZE - 8, rx: 16,
+      fill: '#ffffff', stroke: '#111111', 'stroke-width': 4 }, boardSvg);
+
+    /* 四条白色捷径带（横穿留白区，chevron 指示顺时针飞行方向）：
+       上绿向右、右黄向下、下蓝向左、左红向上；带端压在飞行点/落点格下 */
+    var bands = [
+      { x: 219, y: 299, w: 562, h: 36, dir: 0, color: COLORS[3].main,
+        chevrons: [[360,317],[430,317],[600,317]] },   // 上：绿 →
+      { x: 665, y: 219, w: 36, h: 562, dir: 1, color: COLORS[0].main,
+        chevrons: [[683,360],[683,430],[683,600]] },   // 右：黄 ↓
+      { x: 219, y: 665, w: 562, h: 36, dir: 2, color: COLORS[1].main,
+        chevrons: [[640,683],[570,683],[400,683]] },   // 下：蓝 ←
+      { x: 299, y: 219, w: 36, h: 562, dir: 3, color: COLORS[2].main,
+        chevrons: [[317,640],[317,570],[317,400]] }    // 左：红 ↑
+    ];
+    bands.forEach(function (band) {
+      svgEl('rect', { x: band.x, y: band.y, width: band.w, height: band.h,
+        fill: '#ffffff', stroke: '#9a9a9a', 'stroke-width': 2 }, boardSvg);
+    });
+
+    /* 四角大方形基地：实心色块 + 4 个大白圆停机位 */
     COLORS.forEach(function (c, ci) {
-      var cx = (c.corner[1] + 3) * CELL, cy = (c.corner[0] + 3) * CELL;
-      svgEl('circle', { cx: cx, cy: cy, r: 2.62 * CELL, fill: c.main,
-        stroke: '#1c1c1c', 'stroke-width': 3 }, boardSvg);
+      svgEl('rect', { x: c.base[0], y: c.base[1], width: 230, height: 230,
+        fill: c.main, stroke: '#111111', 'stroke-width': 3 }, boardSvg);
       BASE_SPOTS[ci].forEach(function (spot) {
-        svgEl('circle', { cx: spot[0] * CELL, cy: spot[1] * CELL, r: 20,
-          fill: '#ffffff', stroke: '#1c1c1c', 'stroke-width': 2.2 }, boardSvg);
-        var a = svgEl('text', { x: spot[0] * CELL, y: spot[1] * CELL + 6,
-          'class': 'ludo-base-arrow', fill: c.dark, 'text-anchor': 'middle' }, boardSvg);
-        a.textContent = baseArrows[ci];
+        svgEl('circle', { cx: spot[0], cy: spot[1], r: 34,
+          fill: '#ffffff', stroke: '#111111', 'stroke-width': 2.5 }, boardSvg);
       });
     });
 
-    /* 终点道：中间列实心色格 + 白圆点，内端大箭头指向中心 */
+    /* 公共轨道环：外/内八边形描边打底，52 格一格一格实心四色循环 */
+    svgEl('polygon', { points: pointsAttr(RING_OUTER), fill: '#ffffff',
+      stroke: '#111111', 'stroke-width': 3, 'stroke-linejoin': 'round' }, boardSvg);
+    svgEl('polygon', { points: pointsAttr(RING_INNER), fill: '#ffffff',
+      stroke: '#111111', 'stroke-width': 2.5, 'stroke-linejoin': 'round' }, boardSvg);
+
+    var flightOwnerByIndex = {}, junctionArrowByIndex = {};
+    COLORS.forEach(function (c, ci) {
+      flightOwnerByIndex[flightCells(ci).fromIndex] = ci;
+      junctionArrowByIndex[(c.start + TRACK_LAST) % 52] =
+        ['→', '↓', '←', '↑'][ci]; // 黄左道→ 蓝上道↓ 红右道← 绿下道↑
+    });
+    /* 切角斜边中段的双色分割格（环内侧四角，各带白圆） */
+    var splitPos = { 8: 1, 21: 1, 34: 1, 47: 1 };
+    TRACK_POS.forEach(function (cell) {
+      var ci = colorOfTrackIndex(cell.index);
+      var c = COLORS[ci];
+      var poly = cell.polygon;
+      if (splitPos[cell.pos]) {
+        var nextColor = COLORS[(ci + 1) % 4];
+        svgEl('polygon', { points: pointsAttr([poly[0], poly[1], poly[2]]),
+          fill: c.main }, boardSvg);
+        svgEl('polygon', { points: pointsAttr([poly[0], poly[2], poly[3]]),
+          fill: nextColor.main }, boardSvg);
+        svgEl('polygon', { points: pointsAttr(poly), fill: 'none',
+          stroke: '#111111', 'stroke-width': 2.2, 'stroke-linejoin': 'round' }, boardSvg);
+        svgEl('line', { x1: poly[0][0], y1: poly[0][1], x2: poly[2][0], y2: poly[2][1],
+          stroke: '#111111', 'stroke-width': 2 }, boardSvg);
+      } else {
+        svgEl('polygon', { points: pointsAttr(poly), fill: c.main,
+          stroke: '#111111', 'stroke-width': 2.2, 'stroke-linejoin': 'round' }, boardSvg);
+      }
+      var isStart = COLORS.some(function (x) { return x.start === cell.index; });
+      svgEl('circle', { cx: cell.x, cy: cell.y, r: isStart ? 15 : 14,
+        fill: '#ffffff', stroke: isStart ? '#111111' : 'rgba(17,17,17,0.6)',
+        'stroke-width': isStart ? 3.2 : 1.8 }, boardSvg);
+      if (flightOwnerByIndex[cell.index] != null) {
+        var ft = svgEl('text', { x: cell.x, y: cell.y + 7,
+          'class': 'ludo-flight-icon',
+          fill: COLORS[flightOwnerByIndex[cell.index]].dark,
+          'text-anchor': 'middle' }, boardSvg);
+        ft.textContent = '✈';
+      } else if (junctionArrowByIndex[cell.index]) {
+        var jt = svgEl('text', { x: cell.x, y: cell.y + 7,
+          'class': 'ludo-junction-arrow', fill: '#111111',
+          'text-anchor': 'middle' }, boardSvg);
+        jt.textContent = junctionArrowByIndex[cell.index];
+      }
+    });
+
+    /* 切角顶点三角格：补齐相邻直边/斜边格之间的三角空隙，双色区分 */
+    [[4,5,1],[12,13,2],[17,18,3],[25,26,4],[30,31,5],[38,39,6],[43,44,7],[51,0,0]]
+    .forEach(function (tri) {
+      var a = TRACK_POS[tri[0]], b = TRACK_POS[tri[1]], v = tri[2];
+      svgEl('polygon', { points: pointsAttr([RING_OUTER[v], a.polygon[1], b.polygon[0]]),
+        fill: COLORS[colorOfTrackIndex(a.index)].main,
+        stroke: '#111111', 'stroke-width': 2, 'stroke-linejoin': 'round' }, boardSvg);
+      svgEl('polygon', { points: pointsAttr([RING_INNER[v], b.polygon[3], a.polygon[2]]),
+        fill: COLORS[colorOfTrackIndex(b.index)].main,
+        stroke: '#111111', 'stroke-width': 2, 'stroke-linejoin': 'round' }, boardSvg);
+    });
+
+    /* 终点道：十字通向中心，一排小方格各带白圆 */
     HOME_COLUMNS.forEach(function (col, ci) {
       var c = COLORS[ci];
-      col.forEach(function (cell) {
-        svgEl('rect', { x: cell[1] * CELL, y: cell[0] * CELL,
-          width: CELL, height: CELL,
-          fill: c.main, stroke: '#1c1c1c', 'stroke-width': 2 }, boardSvg);
-        svgEl('circle', { cx: (cell[1] + 0.5) * CELL, cy: (cell[0] + 0.5) * CELL, r: 11,
-          fill: '#ffffff', stroke: '#1c1c1c', 'stroke-width': 1.6 }, boardSvg);
+      col.forEach(function (spot) {
+        svgEl('rect', { x: spot[0] - 27, y: spot[1] - 27, width: 54, height: 54,
+          fill: c.main, stroke: '#111111', 'stroke-width': 2.2 }, boardSvg);
+        svgEl('circle', { cx: spot[0], cy: spot[1], r: 14,
+          fill: '#ffffff', stroke: 'rgba(17,17,17,0.6)', 'stroke-width': 1.8 }, boardSvg);
       });
     });
 
-    /* 公共轨道 52 格：四色循环实心格 + 白圆点；拐角格加斜三角 */
-    var cornerCells = { 10:1, 12:1, 23:1, 25:1, 36:1, 38:1, 49:1, 51:1 };
-    TRACK.forEach(function (cell, index) {
-      var ci = colorOfTrackIndex(index);
-      var c = COLORS[ci];
-      var isStart = COLORS.some(function (x) { return x.start === index; });
-      var flightOwner = -1;
-      COLORS.forEach(function (x, xi) {
-        if (flightCells(xi).fromIndex === index) flightOwner = xi;
+    /* chevron 画在终点道之上、留白区内（避开终点道格） */
+    bands.forEach(function (band) {
+      band.chevrons.forEach(function (pt) {
+        chevron(pt[0], pt[1], band.dir, band.color, boardSvg);
       });
-      svgEl('rect', { x: cell[1] * CELL, y: cell[0] * CELL,
-        width: CELL, height: CELL,
-        fill: c.main, stroke: '#1c1c1c', 'stroke-width': 2 }, boardSvg);
-      if (cornerCells[index]) {
-        var x0 = cell[1] * CELL, y0 = cell[0] * CELL;
-        svgEl('polygon', { points: x0+','+y0+' '+(x0+CELL)+','+y0+' '+x0+','+(y0+CELL),
-          fill: COLORS[(ci + 2) % 4].main, opacity: 0.85 }, boardSvg);
-      }
-      svgEl('circle', { cx: (cell[1] + 0.5) * CELL, cy: (cell[0] + 0.5) * CELL,
-        r: isStart ? 13 : 11, fill: '#ffffff',
-        stroke: isStart ? '#1c1c1c' : 'rgba(28,28,28,0.55)',
-        'stroke-width': isStart ? 3 : 1.6 }, boardSvg);
-      if (flightOwner >= 0) {
-        var ft = svgEl('text', { x: (cell[1] + 0.5) * CELL, y: (cell[0] + 0.5) * CELL + 6,
-          'class': 'ludo-flight-icon', fill: COLORS[flightOwner].dark, 'text-anchor': 'middle' }, boardSvg);
-        ft.textContent = '✈';
-      }
     });
 
-    /* 航线方向小箭头（每条臂入口处，指示顺时针行进） */
-    [[6.5,5.55,'➜'],[5.55,6.5,'⬆'],[8.5,5.55,'⬇'],[9.45,6.5,'➜'],
-     [8.5,9.45,'⬇'],[9.45,8.5,'⬅'],[6.5,9.45,'⬆'],[5.55,8.5,'⬅']
-    ].forEach(function (a) {
-      var t = svgEl('text', { x: a[0] * CELL, y: a[1] * CELL + 6,
-        'class': 'ludo-route-arrow', 'text-anchor': 'middle' }, boardSvg);
-      t.textContent = a[2];
-    });
-
-    /* 中心终点：四色大三角汇聚 + 白描边 */
-    var cx0 = 6 * CELL, cy0 = 6 * CELL, cx1 = 9 * CELL, cy1 = 9 * CELL, mx = 7.5 * CELL, my = 7.5 * CELL;
-    var tris = [
-      [cx0 + ',' + cy0, cx0 + ',' + cy1, mx + ',' + my],
-      [cx0 + ',' + cy0, cx1 + ',' + cy0, mx + ',' + my],
-      [cx1 + ',' + cy0, cx1 + ',' + cy1, mx + ',' + my],
-      [cx0 + ',' + cy1, cx1 + ',' + cy1, mx + ',' + my]
+    /* 中心方块对角分四三角：上蓝右红下绿左黄，各带白圆 */
+    var centerTris = [
+      [[450,450],[450,550],[500,500]], // 黄 左
+      [[450,450],[550,450],[500,500]], // 蓝 上
+      [[550,450],[550,550],[500,500]], // 红 右
+      [[450,550],[550,550],[500,500]]  // 绿 下
     ];
-    tris.forEach(function (pts, ci) {
-      svgEl('polygon', { points: pts.join(' '), fill: COLORS[ci].main,
-        stroke: '#ffffff', 'stroke-width': 3, 'stroke-linejoin': 'round' }, boardSvg);
+    var centerDots = [[475,500],[500,475],[525,500],[500,525]];
+    centerTris.forEach(function (pts, ci) {
+      svgEl('polygon', { points: pointsAttr(pts), fill: COLORS[ci].main,
+        stroke: '#111111', 'stroke-width': 2.5, 'stroke-linejoin': 'round' }, boardSvg);
+      svgEl('circle', { cx: centerDots[ci][0], cy: centerDots[ci][1], r: 11,
+        fill: '#ffffff', stroke: 'rgba(17,17,17,0.6)', 'stroke-width': 1.6 }, boardSvg);
+    });
+
+    /* 起点标记：基地旁轨道外小实心圆标「起点」+ 同色箭头指向起飞格 */
+    var startMarkers = [
+      { x: 56, y: 418, arrow: '→', ax: 100, ay: 418 },  // 黄
+      { x: 582, y: 56, arrow: '↓', ax: 582, ay: 100 },  // 蓝
+      { x: 944, y: 582, arrow: '←', ax: 900, ay: 582 }, // 红
+      { x: 418, y: 944, arrow: '↑', ax: 418, ay: 900 }  // 绿
+    ];
+    startMarkers.forEach(function (m, ci) {
+      var c = COLORS[ci];
+      svgEl('circle', { cx: m.x, cy: m.y, r: 28, fill: c.main,
+        stroke: '#111111', 'stroke-width': 2.5 }, boardSvg);
+      var label = svgEl('text', { x: m.x, y: m.y + 7, 'class': 'ludo-start-label',
+        fill: ci === 0 ? '#111111' : '#ffffff', 'text-anchor': 'middle' }, boardSvg);
+      label.textContent = '起点';
+      var arrow = svgEl('text', { x: m.ax, y: m.ay + 9, 'class': 'ludo-start-arrow',
+        fill: c.dark, 'text-anchor': 'middle' }, boardSvg);
+      arrow.textContent = m.arrow;
     });
 
     hintsLayer = svgEl('g', { 'class': 'ludo-hints' }, boardSvg);
@@ -695,11 +810,11 @@
       var c = COLORS[p.colorIndex];
       p.pieces.forEach(function (_, piece) {
         var g = svgEl('g', { 'class': 'ludo-piece', 'data-player': pi, 'data-piece': piece }, piecesLayer);
-        svgEl('ellipse', { cx: 2.5, cy: 5, rx: 14, ry: 10, fill: 'rgba(60,40,20,0.28)' }, g);
-        var body = svgEl('circle', { cx: 0, cy: 0, r: 16, fill: 'url(#ludo-grad-' + c.id + ')',
-          stroke: c.dark, 'stroke-width': 2.6, 'class': 'ludo-piece-body' }, g);
-        svgEl('circle', { cx: -5, cy: -6, r: 5.5, fill: 'rgba(255,255,255,0.75)' }, g);
-        var icon = svgEl('text', { x: 0, y: 5.5, 'class': 'ludo-piece-icon',
+        svgEl('ellipse', { cx: 3, cy: 7, rx: 20, ry: 14, fill: 'rgba(60,40,20,0.28)' }, g);
+        var body = svgEl('circle', { cx: 0, cy: 0, r: 23, fill: 'url(#ludo-grad-' + c.id + ')',
+          stroke: c.dark, 'stroke-width': 3.4, 'class': 'ludo-piece-body' }, g);
+        svgEl('circle', { cx: -7, cy: -8, r: 8, fill: 'rgba(255,255,255,0.75)' }, g);
+        var icon = svgEl('text', { x: 0, y: 8, 'class': 'ludo-piece-icon',
           fill: c.id === 'yellow' ? '#6b4e00' : '#ffffff', 'text-anchor': 'middle' }, g);
         icon.textContent = '✈';
         var title = svgEl('title', {}, g);
@@ -715,8 +830,8 @@
     });
   }
 
-  var STACK_OFFSETS = [[0,0],[-0.17,-0.17],[0.17,-0.17],[-0.17,0.17],[0.17,0.17],
-    [0,-0.2],[0,0.2],[-0.2,0],[0.2,0]];
+  var STACK_OFFSETS = [[0,0],[-13,-13],[13,-13],[-13,13],[13,13],
+    [0,-15],[0,15],[-15,0],[15,0]];
   function renderPieces(movable) {
     var groups = {};
     state.players.forEach(function (p, pi) {
@@ -732,9 +847,10 @@
         var entry = pieceEls[item.pi + '-' + item.piece];
         if (!entry) return;
         var off = group.length > 1 ? STACK_OFFSETS[i % STACK_OFFSETS.length] : [0, 0];
-        var scale = group.length > 1 ? 0.78 : 1;
-        var x = (item.coord.x + off[0]) * CELL;
-        var y = (item.coord.y + off[1]) * CELL;
+        var progress = state.players[item.pi].pieces[item.piece];
+        var scale = progress >= FINISH ? 0.55 : (group.length > 1 ? 0.78 : 1);
+        var x = item.coord.x + off[0];
+        var y = item.coord.y + off[1];
         entry.g.setAttribute('transform', 'translate(' + x + ',' + y + ') scale(' + scale + ')');
         entry.g.classList.toggle('movable', !!movable[item.pi + '-' + item.piece]);
         entry.g.classList.toggle('dimmed', state.phase === 'move' && isHumanTurn() &&
@@ -747,7 +863,7 @@
       legalMoves(state).forEach(function (move) {
         var p = state.players[move.player];
         var coord = pieceCoord(p.colorIndex, move.to, move.piece);
-        svgEl('circle', { cx: coord.x * CELL, cy: coord.y * CELL, r: 18,
+        svgEl('circle', { cx: coord.x, cy: coord.y, r: 27,
           'class': 'ludo-hint-ring' }, hintsLayer);
       });
     }
@@ -808,7 +924,7 @@
     var text;
     if (move.kind === 'takeoff') text = name + '飞机' + (move.piece + 1) + '起飞！';
     else if (move.finishesPiece) text = name + '飞机' + (move.piece + 1) + '到达终点 🎉';
-    else if (move.flew) text = name + '飞机' + (move.piece + 1) + '沿虚线飞到对角区域，再跳 4 格 ✈';
+    else if (move.flew) text = name + '飞机' + (move.piece + 1) + '沿捷径带飞到对角区域，再跳 4 格 ✈';
     else if (move.jumped) text = name + '飞机' + (move.piece + 1) + '落在同色格，跳 4 格';
     else if (move.bounced) text = name + '飞机' + (move.piece + 1) + '步数超过终点，反弹退回';
     else if (move.entersHome) text = name + '飞机' + (move.piece + 1) + '进入终点道';
@@ -851,7 +967,7 @@
       hint = '查看结算，或重新开始一局';
     } else if (mode === 'online' && !onlineReady) {
       status = '联机连接中…你执' + COLORS[state.players[myPlayer].colorIndex].short;
-      hint = '棋盘已就绪，连接成功后房主（红方）先行';
+      hint = '棋盘已就绪，连接成功后房主（黄方）先行';
     } else if (state.phase === 'roll') {
       status = playerLabel(state.current) + '回合';
       hint = isHumanTurn() ? '点「掷骰子」开始' + (state.sixStreak ? '（已连掷 ' + state.sixStreak + ' 次 6）' : '')
@@ -968,7 +1084,7 @@
     $('gameOverModal').classList.remove('show');
     renderDice(6);
     addLog('新对局开始：' + state.players.map(function (_, i) { return playerLabel(i); }).join('、') +
-      '，红方先行。掷 6 起飞！');
+      '，黄方先行。掷 6 起飞！');
     if (mode === 'online' && !fromRemote) sendAction({ action: 'restart' });
     afterAction();
   }
@@ -1171,12 +1287,12 @@
   if (mode === 'online') {
     $('countSelect').disabled = true;
     $('difficultySelect').disabled = true;
-    $('setupNote').textContent = '联机为双人对战：房主红方先行，客人黄方（对角）。' +
+    $('setupNote').textContent = '联机为双人对战：房主黄方先行，客人红方（对角）。' +
       '4 人联机需改房间广播/开始协议，本次不做；本地多人/人机支持 4 人。';
     $('modeLabel').textContent = '飞行棋 · 联机双人';
   } else if (mode === 'ai') {
     $('modeLabel').textContent = '飞行棋 · 人机对战';
-    $('setupNote').textContent = '你执红方先行，其余为 AI。改人数/难度后点「重新开始」生效。';
+    $('setupNote').textContent = '你执黄方先行，其余为 AI。改人数/难度后点「重新开始」生效。';
   } else {
     $('difficultySelect').disabled = true;
     $('modeLabel').textContent = '飞行棋 · 本地多人';
@@ -1185,7 +1301,7 @@
   buildBoard();
   renderDice(6);
   addLog('对局开始：' + state.players.map(function (_, i) { return playerLabel(i); }).join('、') +
-    '，红方先行。掷 6 起飞！');
+    '，黄方先行。掷 6 起飞！');
   renderAll();
   if (mode === 'online') {
     try { initOnline(); } catch (e) {

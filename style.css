@@ -1407,20 +1407,23 @@ html, body {
 }
 .online-request-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
-/* ===== 飞行棋 (Ludo) v20261231i：明亮棋盘配深色页面 ===== */
+/* ===== 飞行棋 (Ludo) v20261231k：白底黑描边棋盘配深色页面 ===== */
 .ludo-page .game-sidebar { width: 300px; }
 .ludo-board-wrap {
   width: min(94vw, 560px);
   aspect-ratio: 1 / 1;
-  border-radius: 24px;
+  border-radius: 18px;
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.06);
   overflow: hidden;
-  background: #fff8ec;
+  background: #ffffff;
 }
 .ludo-svg { display: block; width: 100%; height: 100%; }
 .ludo-base-label { font-size: 17px; font-weight: 700; letter-spacing: 0.08em; }
 .ludo-cell-tag { font-size: 12px; font-weight: 700; }
-.ludo-flight-icon { font-size: 19px; font-weight: 700; }
+.ludo-flight-icon { font-size: 20px; font-weight: 700; pointer-events: none; }
+.ludo-junction-arrow { font-size: 19px; font-weight: 800; pointer-events: none; }
+.ludo-start-label { font-size: 19px; font-weight: 800; pointer-events: none; }
+.ludo-start-arrow { font-size: 26px; font-weight: 800; pointer-events: none; }
 .ludo-home-arrow { font-size: 20px; font-weight: 700; fill: rgba(255, 255, 255, 0.92); }
 .ludo-center-label { font-size: 17px; font-weight: 800; fill: #7a5c2e; letter-spacing: 0.1em; }
 .ludo-flight-line { pointer-events: none; }
@@ -1440,7 +1443,7 @@ html, body {
   transition: transform 0.38s cubic-bezier(0.34, 1.3, 0.64, 1);
   -webkit-tap-highlight-color: transparent;
 }
-.ludo-piece-icon { font-size: 15px; font-weight: 700; pointer-events: none; }
+.ludo-piece-icon { font-size: 22px; font-weight: 700; pointer-events: none; }
 .ludo-piece.movable { cursor: pointer; }
 .ludo-piece.movable .ludo-piece-body {
   animation: ludo-piece-pulse 0.85s ease-in-out infinite alternate;
@@ -1566,5 +1569,3 @@ html, body {
   .ludo-page .game-sidebar { width: 100%; max-width: min(94vw, 560px); }
   .ludo-board-wrap { width: min(94vw, 560px); }
 }
-.ludo-base-arrow { font-size: 17px; font-weight: 800; pointer-events: none; }
-.ludo-route-arrow { font-size: 19px; font-weight: 800; fill: #5b4a1f; pointer-events: none; }
